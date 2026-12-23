@@ -8,7 +8,8 @@ const cp = require('child_process');
 const { Project } = require('../src/project');
 const { planMove } = require('../src/refactor');
 
-const DEMO = path.join(__dirname, '..', 'examples', 'demo');
+const DEMO = path.join(__dirname, 'fixtures', 'demo');
+const loadDemo = () => Project.fromTexts('/', Object.fromEntries(fs.readdirSync(DEMO).sort().map(f => [f, fs.readFileSync(path.join(DEMO, f), 'utf8')])));
 const ORDER = ['leaves.vhd', 'io_block.vhd', 'core.vhd', 'top.vhd'];
 
 /** Compile with GHDL when the GHDL environment variable points to a ghdl binary. */
@@ -23,14 +24,14 @@ function ghdlCheck(texts) {
 }
 
 function move(src, dst, overrides = {}, options = {}) {
-  const p = Project.load(DEMO);
+  const p = loadDemo();
   const r = planMove(p, src.split('/'), dst.split('/'), overrides, options);
   for (const f of r.project.files.values()) assert.strictEqual(f.error, null, `${f.rel}: ${f.error}`);
   return { before: p.texts(), after: r.project.texts(), r };
 }
 
 test('demo design parses', () => {
-  const p = Project.load(DEMO);
+  const p = loadDemo();
   for (const f of p.files.values()) assert.strictEqual(f.error, null, f.rel);
   const roots = p.hierarchy();
   assert.strictEqual(roots[0].entity, 'top');
@@ -94,7 +95,7 @@ test('pull-up removes an output port that becomes undriven', () => {
 });
 
 test('invalid moves are rejected', () => {
-  const p = Project.load(DEMO);
+  const p = loadDemo();
   assert.throws(() => planMove(p, ['top', 'u_core'], ['top']), /すでに/);
   assert.throws(() => planMove(p, ['top', 'u_core'], ['top', 'u_core', 'u_cnt']), /配下/);
   assert.throws(() => planMove(p, ['top', 'u_led'], ['top', 'u_core'], {}, { abbr: '1x' }), /略称/);

@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "diff": "^9.0.0",
+    "fflate": "^0.8.4",
+    "iconv-lite": "^0.7.3",
     "peggy": "^5.1.1"
   }
 }

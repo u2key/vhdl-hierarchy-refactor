@@ -1,27 +1,11 @@
 'use strict';
-// Project model: loads VHDL files, parses them and indexes entities,
+// Project model: parses VHDL files and indexes entities,
 // architectures, instances and the instance hierarchy.
-const fs = require('fs');
 const path = require('path');
 const { parseVhdl } = require('./parser');
 const { tightSpan, tokenize } = require('./lexer');
 
 const VHDL_EXT = /\.(vhd|vhdl|vho|vhf)$/i;
-const SKIP_DIRS = new Set(['.git', 'node_modules', '.svn', '.hg']);
-
-function listVhdlFiles(root) {
-  const out = [];
-  (function walk(dir) {
-    let ents;
-    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    ents.sort((a, b) => a.name.localeCompare(b.name));
-    for (const e of ents) {
-      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(path.join(dir, e.name)); }
-      else if (e.isFile() && VHDL_EXT.test(e.name)) out.push(path.join(dir, e.name));
-    }
-  })(root);
-  return out;
-}
 
 function lineCol(text, offset) {
   let line = 1, last = 0;
@@ -67,17 +51,7 @@ class Project {
     this.files = new Map();
   }
 
-  static load(root) {
-    const p = new Project(root);
-    for (const abs of listVhdlFiles(p.root)) {
-      const rel = path.relative(p.root, abs).split(path.sep).join('/');
-      p.files.set(rel, new SourceFile(rel, fs.readFileSync(abs, 'utf8')));
-    }
-    p.index();
-    return p;
-  }
-
-  /** Create a project from an in-memory {rel: text} map (used for previews and tests). */
+  /** Create a project from an in-memory {rel: text} map . */
   static fromTexts(root, texts) {
     const p = new Project(root);
     for (const [rel, text] of Object.entries(texts)) p.files.set(rel, new SourceFile(rel, text));
@@ -331,4 +305,4 @@ class Arch {
   }
 }
 
-module.exports = { Project, Arch, SourceFile, flattenInterface, lineCol, listVhdlFiles };
+module.exports = { Project, Arch, SourceFile, flattenInterface, lineCol, VHDL_EXT };

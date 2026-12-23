@@ -1,0 +1,186 @@
+'use strict';
+// A workspace holds the files one browser has uploaded: the original and the current text of each file
+// and the undo history. It is kept in <data>/<id>.json so that it survives a server restart.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const Diff = require('diff');
+const { unzipSync, zipSync } = require('fflate');
+const { Project, VHDL_EXT } = require('./project');
+const { decode, encode, rawText, canEncode } = require('./textcodec');
+
+const MAX_BYTES = 64 * 1024 * 1024;
+const MAX_UNDO = 50;
+const EXPIRE_MS = 14 * 24 * 3600 * 1000;
+const ID = /^[0-9a-f]{32}$/;
+const fail = (message, code = 400) => Object.assign(new Error(message), { code });
+
+/** Relative path with '/' separators, or null when the name is unusable. */
+function cleanPath(name) {
+  const parts = String(name).replace(/\\/g, '/').split('/').filter(p => p && p !== '.');
+  if (!parts.length || parts.includes('..') || /[\0-\x1f]/.test(name)) return null;
+  if (parts.includes('__MACOSX') || parts[parts.length - 1].startsWith('._')) return null;
+  return parts.join('/');
+}
+
+class Workspace {
+  constructor(file, data = {}) {
+    this.file = file;
+    this.files = new Map(Object.entries(data.files || {})); // rel -> {orig, text, enc, bom, crlf}
+    this.undo = data.undo || [];                            // [{label, files: {rel: record | null}}]
+  }
+
+  save() {
+    this._project = null;
+    const tmp = `${this.file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ files: Object.fromEntries(this.files), undo: this.undo }), { mode: 0o600 });
+    fs.renameSync(tmp, this.file);
+  }
+
+  get project() {
+    if (!this._project) {
+      const rels = [...this.files.keys()].sort((a, b) => a.localeCompare(b));
+      this._project = Project.fromTexts('/', Object.fromEntries(rels.map(r => [r, this.files.get(r).text])));
+    }
+    return this._project;
+  }
+
+  /** Replace records ({rel: record | null}) as one undoable change. */
+  change(label, records) {
+    const before = {};
+    for (const [rel, rec] of Object.entries(records)) {
+      before[rel] = this.files.get(rel) || null;
+      if (rec) this.files.set(rel, rec); else this.files.delete(rel);
+    }
+    this.undo.push({ label, files: before });
+    if (this.undo.length > MAX_UNDO) this.undo.shift();
+    this.save();
+  }
+
+  setTexts(label, texts) {
+    const records = {};
+    for (const [rel, text] of Object.entries(texts)) {
+      const rec = this.files.get(rel);
+      if (!rec) throw fail(`${rel} がありません`, 404);
+      if (!canEncode(text, rec.enc)) throw fail(`${rel} の文字コード（${rec.enc}）で表せない文字が含まれています`);
+      records[rel] = { ...rec, text };
+    }
+    this.change(label, records);
+  }
+
+  undoLast() {
+    const u = this.undo.pop();
+    if (!u) throw fail('元に戻す操作がありません');
+    for (const [rel, rec] of Object.entries(u.files)) if (rec) this.files.set(rel, rec); else this.files.delete(rel);
+    this.save();
+    return u.label;
+  }
+
+  /** items: [{rel, data: Buffer}]; ZIP files are expanded, anything that is not VHDL is skipped. */
+  upload(items, overwrite) {
+    const found = new Map();
+    let skipped = 0, total = 0;
+    const add = (name, data) => {
+      const rel = cleanPath(name);
+      if (!rel || !VHDL_EXT.test(rel)) { skipped++; return; }
+      total += data.length;
+      if (total > MAX_BYTES) throw fail('合計サイズが大きすぎます（64 MB まで）', 413);
+      found.set(rel, Buffer.from(data));
+    };
+    for (const it of items) {
+      if (!/\.zip$/i.test(it.rel)) { add(it.rel, it.data); continue; }
+      let entries, size = 0;
+      try {
+        entries = unzipSync(it.data, { filter: f => {
+          if (f.name.endsWith('/')) return false;
+          if (!VHDL_EXT.test(f.name)) { skipped++; return false; }
+          size += f.originalSize;
+          if (size > MAX_BYTES) throw fail('ZIP の中身が大きすぎます（64 MB まで）', 413);
+          return true;
+        } });
+      } catch (e) { throw e.code === 413 ? e : fail(`${it.rel} を展開できません: ${e.message}`); }
+      for (const [name, data] of Object.entries(entries)) add(name, data);
+    }
+    if (!found.size) throw fail('VHDL ファイル（.vhd / .vhdl）が見つかりません');
+
+    const records = {}, edited = [];
+    let replaced = 0;
+    for (const [rel, data] of found) {
+      const d = decode(data);
+      const old = this.files.get(rel);
+      if (old) {
+        if (old.text === d.text && old.orig === d.text) continue;
+        replaced++;
+        if (old.text !== old.orig) edited.push(rel);
+      }
+      records[rel] = { orig: d.text, text: d.text, enc: d.enc, bom: d.bom, crlf: d.crlf };
+    }
+    if (edited.length && !overwrite) return { needConfirm: edited };
+    const n = Object.keys(records).length;
+    if (n) this.change(`${n} ファイルのアップロード`, records);
+    return { ok: true, count: found.size, replaced, skipped };
+  }
+
+  /** ASCII-only files that receive non-ASCII text follow the encoding used elsewhere in the project. */
+  encodingOf(rec) {
+    if (rec.enc) return rec.enc;
+    const other = [...this.files.values()].find(r => r.enc && canEncode(rec.text, r.enc));
+    return other ? other.enc : 'utf-8';
+  }
+  bytes(rel) {
+    const rec = this.files.get(rel);
+    if (!rec) throw fail(`${rel} がありません`, 404);
+    return encode(rawText(rec.text, rec), this.encodingOf(rec));
+  }
+  changed() { return [...this.files].filter(([, r]) => r.text !== r.orig).map(([rel]) => rel); }
+
+  zip(rels) { return Buffer.from(zipSync(Object.fromEntries(rels.map(r => [r, new Uint8Array(this.bytes(r))])))); }
+
+  /** Patch from the uploaded state to the current state, in the encoding and line endings of each file. */
+  patch() {
+    return Buffer.concat(this.changed().sort().map(rel => {
+      const r = this.files.get(rel);
+      const p = Diff.createTwoFilesPatch(`a/${rel}`, `b/${rel}`, rawText(r.orig, r), rawText(r.text, r), '', '', { context: 3 });
+      return encode(p.replace(/^=+\n/, ''), this.encodingOf(r));
+    }));
+  }
+}
+
+class Workspaces {
+  constructor(dir) {
+    this.dir = path.resolve(dir);
+    this.open = new Map();
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    this.expire();
+  }
+  path(id) { return path.join(this.dir, `${id}.json`); }
+  get(id) {
+    if (!ID.test(id || '')) return null;
+    if (!this.open.has(id)) {
+      let data;
+      try { data = JSON.parse(fs.readFileSync(this.path(id), 'utf8')); } catch { return null; }
+      this.open.set(id, new Workspace(this.path(id), data));
+    }
+    return this.open.get(id);
+  }
+  create() {
+    const id = crypto.randomBytes(16).toString('hex');
+    const ws = new Workspace(this.path(id));
+    this.open.set(id, ws);
+    return { id, ws };
+  }
+  remove(id) {
+    if (!ID.test(id || '')) return;
+    this.open.delete(id);
+    fs.rmSync(this.path(id), { force: true });
+  }
+  /** Delete workspaces that have not been changed for two weeks. */
+  expire(now = Date.now()) {
+    for (const f of fs.readdirSync(this.dir)) {
+      const id = f.replace(/\.json$/, '');
+      if (ID.test(id) && now - fs.statSync(this.path(id)).mtimeMs > EXPIRE_MS) this.remove(id);
+    }
+  }
+}
+
+module.exports = { Workspace, Workspaces, cleanPath, fail };

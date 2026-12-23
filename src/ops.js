@@ -214,6 +214,32 @@ const handlers = {
     return { file, edits: [T.insertLinesBefore(text, node.begin, T.reindent(declText, '', indent).split('\n'))] };
   },
 
+  /** Add a use clause (and its library clause when missing) after the last context item of the unit. */
+  addContext(project, op) {
+    const arch = getArch(project, op.arch);
+    const file = arch.file, text = file.text;
+    const units = file.ast.units;
+    const ent = arch.entity;
+    const target = ent && ent.file === file ? ent.node : arch.node;
+    let i = units.indexOf(target) - 1;
+    let lastCtx = null, firstCtx = null;
+    const libs = new Set(['work', 'std']);
+    while (i >= 0 && ['library', 'use', 'contextref'].includes(units[i].kind)) {
+      if (!lastCtx) lastCtx = units[i];
+      firstCtx = units[i];
+      if (units[i].kind === 'library') units[i].names.forEach(n => libs.add(n.lower));
+      i--;
+    }
+    const lines = [];
+    if (op.lib && !libs.has(op.lib.toLowerCase())) lines.push(`library ${op.lib};`);
+    lines.push(op.text);
+    if (lastCtx) {
+      const ts = tight(file, lastCtx);
+      return { file, edits: [T.insertLinesAfter(text, ts.end, lines.map(l => T.indentOf(text, ts.start) + l))] };
+    }
+    return { file, edits: [T.insertLinesBefore(text, target.start, lines)] };
+  },
+
   removeSignal(project, op) {
     const arch = getArch(project, op.arch);
     const file = arch.file, text = file.text;

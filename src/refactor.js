@@ -174,7 +174,7 @@ class StepPlanner {
     let r = null;
     if (c.cls === 'generic') r = this.kind === 'up' ? this.genericUp(c.info, true) : this.genericDown(c.info);
     else if (c.cls === 'constant') r = this.copyConstant(c.info);
-    else if (c.cls === 'signal' || c.cls === 'port') this.warnings.push(`${what || 'expression'} refers to ${c.cls} '${c.info.name}'; check the result`);
+    else if (c.cls === 'signal' || c.cls === 'port') this.warnings.push(`${what || '式'} が ${c.cls} '${c.info.name}' を参照しています。結果を確認してください`);
     this.valueCache.set(lower, r);
     return r;
   }
@@ -183,13 +183,13 @@ class StepPlanner {
     const sa = this.sAssoc('generic', g.lower);
     let v = sa && !isOpen(sa.actualText) ? sa.actualText : g.defaultText;
     if (v == null) {
-      this.warnings.push(`generic '${g.name}' of ${this.B.entityName} has no value at instance ${this.S.label.name}`);
+      this.warnings.push(`${this.B.entityName} のジェネリック '${g.name}' は ${this.S.label.name} で値が与えられていません`);
       return g.name;
     }
     if (!sa || isOpen(sa.actualText)) v = this.translate(v, `default of generic ${g.name}`);
     if (!this.nets.find(n => n.id === g.lower)) {
       this.nets.push({ id: g.lower, name: g.name, cls: 'generic', action: 'substitute', newName: v,
-        note: `generic of ${this.B.entityName} replaced by its value at ${this.S.label.name}`, fields: [] });
+        note: `${this.S.label.name} での値に置換`, fields: [] });
     }
     return wrap && !isSimpleToken(v) ? `(${v})` : v;
   }
@@ -199,7 +199,7 @@ class StepPlanner {
     const reuse = this.sAssocs.find(a => a.map === 'generic' && a.formalInfo && isIdent(a.actualText) && a.actualText.toLowerCase() === g.lower);
     if (reuse && !ov.forceNew) {
       this.nets.push({ id: g.lower, name: g.name, cls: 'generic', action: 'reuse-generic', newName: reuse.formalInfo.name,
-        note: `already passed to ${this.S.label.name} as ${reuse.formalInfo.name}`, fields: [] });
+        note: `${this.S.label.name} に ${reuse.formalInfo.name} として渡済みのものを再利用`, fields: [] });
       return reuse.formalInfo.name;
     }
     const net = { id: g.lower };
@@ -210,7 +210,7 @@ class StepPlanner {
     this.additions.iface.push({ op: 'addInterface', entity: this.B.entityName, clause: 'generics', name, type, default: dflt });
     this.additions.assoc.push({ op: 'addAssoc', arch: archRef(this.A), label: this.S.label.name, map: 'generic', formal: name, actual: g.name });
     this.nets.push({ ...net, id: g.lower, name: g.name, cls: 'generic', action: 'new-generic', newName: name, type,
-      note: `new generic of ${this.B.entityName}, mapped ${name} => ${g.name} at ${this.S.label.name}`,
+      note: `${this.B.entityName} にジェネリックを追加し ${this.S.label.name} で ${name} => ${g.name}`,
       fields: ['name', 'type'] });
     return name;
   }
@@ -223,7 +223,7 @@ class StepPlanner {
       const dv = existing.decl.default ? this.dst.file.tightText(existing.decl.default) : null;
       const tv = value ? this.translate(value) : null;
       if (dv && tv && dv.replace(/\s+/g, '').toLowerCase() === tv.replace(/\s+/g, '').toLowerCase()) {
-        this.nets.push({ id: c.nameTok.lower, name: c.name, cls: 'constant', action: 'reuse-constant', newName: existing.name, note: 'identical constant exists in destination', fields: [] });
+        this.nets.push({ id: c.nameTok.lower, name: c.name, cls: 'constant', action: 'reuse-constant', newName: existing.name, note: '移動先に同じ定数があるので再利用', fields: [] });
         return existing.name;
       }
     }
@@ -233,7 +233,7 @@ class StepPlanner {
     const v = value ? this.translate(value, `value of constant ${c.name}`) : null;
     this.additions.decl.push({ op: 'addDecl', arch: archRef(this.dst), text: `constant ${name} : ${type}${v ? ' := ' + v : ''};` });
     this.nets.push({ ...net, id: c.nameTok.lower, name: c.name, cls: 'constant', action: 'copy-constant', newName: name, type,
-      note: `constant copied to ${this.dst.entityName}(${this.dst.name})`, fields: ['name'] });
+      note: `定数を ${this.dst.entityName}(${this.dst.name}) にコピー`, fields: ['name'] });
     return name;
   }
 
@@ -248,7 +248,7 @@ class StepPlanner {
     const occ = new Map();
     for (const a of assocs) {
       if (isOpen(a.actualText)) continue;
-      if (a.map === 'port' && !a.formalInfo) this.warnings.push(`cannot resolve formal of association '${a.actualText}' of ${U.label.name}; assuming mode in`);
+      if (a.map === 'port' && !a.formalInfo) this.warnings.push(`${U.label.name} の接続 '${a.actualText}' の仮ポートを特定できないため in とみなします`);
       for (const t of freeIdentifiers(text, a.actual.start, a.actual.end)) {
         if (!occ.has(t.lower)) occ.set(t.lower, { name: t.text, uses: [] });
         occ.get(t.lower).uses.push({ tok: t, assoc: a });
@@ -257,8 +257,8 @@ class StepPlanner {
     }
 
     if (this.project.instantiationsOf(this.B.entityLower).length > 1) {
-      this.warnings.push(`entity ${this.B.entityName} is instantiated ${this.project.instantiationsOf(this.B.entityLower).length} times: ` +
-        `the change of its architecture affects every instance`);
+      this.warnings.push(`${this.B.entityName} は ${this.project.instantiationsOf(this.B.entityLower).length} 箇所でインスタンス化されています。` +
+        `アーキテクチャの変更はすべてのインスタンスに影響します`);
     }
 
     for (const [lower, o] of occ) {
@@ -270,14 +270,14 @@ class StepPlanner {
         if (modes.has('inout') || (modes.has('in') && (modes.has('out') || modes.has('buffer')))) dir = modes.has('inout') ? 'inout' : 'out';
         else if (modes.has('out') || modes.has('buffer')) dir = 'out';
         else dir = 'in';
-        if (modes.has('in') && (modes.has('out') || modes.has('buffer'))) this.warnings.push(`'${o.name}' is connected to both inputs and outputs of ${U.label.name}`);
+        if (modes.has('in') && (modes.has('out') || modes.has('buffer'))) this.warnings.push(`'${o.name}' は ${U.label.name} の入力と出力の両方に接続されています`);
       }
       const c = classify(src, lower);
       const whole = portUses.every(u => u.assoc.actualText.toLowerCase() === lower);
       let r = null;
       if (c.cls === 'external') continue;
       if (c.cls === 'generic' || c.cls === 'constant') r = this.valueOf(lower);
-      else if (!dir) { this.warnings.push(`${c.cls} '${o.name}' used in a generic map`); continue; }
+      else if (!dir) { this.warnings.push(`${c.cls} '${o.name}' がジェネリックマップで使われています`); continue; }
       else if (this.kind === 'up') r = c.cls === 'port' ? this.upPort(c.info, dir, whole, uSpan) : this.upSignal(c.info, dir, uSpan);
       else r = this.downSignalOrPort(c, dir, uSpan);
       if (r != null) this.repl.set(lower, r);
@@ -298,7 +298,7 @@ class StepPlanner {
         const r = this.repl.get(t.lower);
         if (r == null) continue;
         if (!isSimpleToken(r)) {
-          if (a.map === 'port') this.warnings.push(`association '${a.actualText}' of ${U.label.name} becomes '${r}' inside an expression; check it`);
+          if (a.map === 'port') this.warnings.push(`${U.label.name} の接続 '${a.actualText}' の中で '${r}' に置換しました。確認してください`);
           edits.push({ start: t.start, end: t.end, text: `(${r})` });
         } else edits.push({ start: t.start, end: t.end, text: r });
       }
@@ -341,30 +341,30 @@ class StepPlanner {
     const net = { id: p.lower, name: p.name, cls: 'port', dir, fields: [] };
     let r;
     if (dir === 'in') {
-      if (actualA) { r = actualA; net.action = 'connect-through'; net.note = `connected to '${actualA}' at ${S.label.name}`; }
-      else if (p.defaultText) { r = this.translate(p.defaultText); net.action = 'substitute'; net.note = `port is unconnected at ${S.label.name}; default value used`; }
-      else { r = 'open'; net.action = 'unconnected'; this.warnings.push(`input port '${p.name}' of ${B.entityName} is unconnected at ${S.label.name}`); }
+      if (actualA) { r = actualA; net.action = 'connect-through'; net.note = `${S.label.name} での接続先 '${actualA}' に直結`; }
+      else if (p.defaultText) { r = this.translate(p.defaultText); net.action = 'substitute'; net.note = `${S.label.name} で未接続のため既定値を使用`; }
+      else { r = 'open'; net.action = 'unconnected'; this.warnings.push(`${B.entityName} の入力ポート '${p.name}' は ${S.label.name} で未接続です`); }
       if (refs === 0) {
-        if (this.options.removeUnused) { this.removePortEverywhere(p); net.note += `; port ${p.name} removed (unused)`; }
-        else net.note += `; port ${p.name} of ${B.entityName} becomes unused`;
+        if (this.options.removeUnused) { this.removePortEverywhere(p); net.note += `／未使用になるポート ${p.name} を削除`; }
+        else net.note += `／${B.entityName} のポート ${p.name} は未使用になります`;
       }
     } else {
       if (actualA) {
-        r = actualA; net.action = 'connect-through'; net.note = `drives '${actualA}' directly`;
+        r = actualA; net.action = 'connect-through'; net.note = `'${actualA}' を直接駆動`;
       } else {
         const name = this.alloc(A, this.nameBase(p.lower, p.name), ov.name, net);
         const type = ov.type || this.translate(p.typeText, `type of port ${p.name}`);
         this.additions.decl.push({ op: 'addDecl', arch: archRef(A), signal: { name, type } });
         r = name; net.action = 'new-signal'; net.type = type; net.fields = ['name', 'type'];
-        net.note = `port is open at ${S.label.name}; new signal in ${A.entityName}`;
+        net.note = `${S.label.name} で open のため ${A.entityName} に信号を追加`;
       }
-      if (!whole) this.warnings.push(`${this.U.label.name} drives only a part of port '${p.name}'; check the remaining drivers`);
+      if (!whole) this.warnings.push(`${this.U.label.name} はポート '${p.name}' の一部だけを駆動しています。残りのドライバを確認してください`);
       if (refs === 0) {
         this.removePortEverywhere(p);
-        net.note += `; port ${p.name} removed from ${B.entityName}`;
+        net.note += `／${B.entityName} からポート ${p.name} を削除`;
       } else if (dir === 'out' && p.mode !== 'in') {
         this.removals.push({ op: 'changePortMode', entity: B.entityName, name: p.name, mode: 'in' });
-        net.note += `; port ${p.name} of ${B.entityName} changed to in (still read inside)`;
+        net.note += `／${B.entityName} 内で参照が残るためポート ${p.name} を in に変更`;
       }
     }
     net.newName = r;
@@ -391,7 +391,7 @@ class StepPlanner {
       this.additions.decl.push({ op: 'addDecl', arch: archRef(A), signal: { name, type, default: sdefault } });
       if (this.options.removeUnused) this.removals.push({ op: 'removeSignal', arch: archRef(B), name: x.name });
       Object.assign(net, { action: 'move-signal', newName: name, type, fields: ['name', 'type'],
-        note: `used only by ${this.U.label.name}: declared in ${A.entityName}` + (this.options.removeUnused ? ` and removed from ${B.entityName}` : '') });
+        note: `${this.U.label.name} 専用の信号なので ${A.entityName} に宣言` + (this.options.removeUnused ? `し ${B.entityName} から削除` : '') });
       this.nets.push(net);
       return name;
     }
@@ -403,14 +403,14 @@ class StepPlanner {
     this.additions.iface.push({ op: 'addInterface', entity: B.entityName, clause: 'ports', name: pname, mode: ov.mode || pmode, type: x.typeText });
     if (dir === 'in') this.additions.stmt.push({ op: 'addStatement', arch: archRef(B), text: `${pname} <= ${x.name};` });
     else if (dir === 'out') this.additions.stmt.push({ op: 'addStatement', arch: archRef(B), text: `${x.name} <= ${pname};` });
-    else this.warnings.push(`inout signal '${x.name}' exported through port '${pname}'; connect it inside ${B.entityName} manually`);
+    else this.warnings.push(`inout の信号 '${x.name}' をポート '${pname}' で外に出しました。${B.entityName} 内の接続は手で行ってください`);
     this.additions.decl.push({ op: 'addDecl', arch: archRef(A), signal: { name: sname, type } });
     this.additions.assoc.push({ op: 'addAssoc', arch: archRef(A), label: S.label.name, map: 'port', formal: pname, actual: sname });
     if (pmode === 'in') {
-      for (const o of this.otherInstantiations()) this.warnings.push(`new input port '${pname}' must also be connected at ${o.arch.entityName}/${o.inst.label.name}`);
+      for (const o of this.otherInstantiations()) this.warnings.push(`新しい入力ポート '${pname}' を ${o.arch.entityName}/${o.inst.label.name} でも接続する必要があります`);
     }
     Object.assign(net, { action: 'export-port', newName: sname, portName: pname, mode: ov.mode || pmode, type, fields: ['name', 'portName', 'mode', 'type'],
-      note: `still used inside ${B.entityName}: new port ${pname} (${ov.mode || pmode}) and signal ${sname} in ${A.entityName}` });
+      note: `${B.entityName} 内でも使われるため ポート ${pname} (${ov.mode || pmode}) と ${A.entityName} の信号 ${sname} を追加` });
     this.nets.push(net);
     return sname;
   }
@@ -426,7 +426,7 @@ class StepPlanner {
       const reuse = this.sAssocs.find(a => a.map === 'port' && a.formalInfo && isIdent(a.actualText) && a.actualText.toLowerCase() === lower);
       if (reuse && dir === 'in' && ['in', 'inout', 'buffer'].includes(reuse.formalInfo.mode)) {
         Object.assign(net, { action: 'reuse-port', newName: reuse.formalInfo.name, fields: ['forceNew'],
-          note: `already connected to ${S.label.name}.${reuse.formalInfo.name}` });
+          note: `${S.label.name}.${reuse.formalInfo.name} に接続済みなので再利用` });
         this.nets.push(net);
         return reuse.formalInfo.name;
       }
@@ -439,7 +439,7 @@ class StepPlanner {
       this.additions.decl.push({ op: 'addDecl', arch: archRef(B), signal: { name, type, default: dflt } });
       if (this.options.removeUnused) this.removals.push({ op: 'removeSignal', arch: archRef(A), name: x.name });
       Object.assign(net, { action: 'move-signal', newName: name, type, fields: ['name', 'type'],
-        note: `used only by ${this.U.label.name}: declared in ${B.entityName}` + (this.options.removeUnused ? ` and removed from ${A.entityName}` : '') });
+        note: `${this.U.label.name} 専用の信号なので ${B.entityName} に宣言` + (this.options.removeUnused ? `し ${A.entityName} から削除` : '') });
       this.nets.push(net);
       return name;
     }
@@ -449,11 +449,11 @@ class StepPlanner {
     this.additions.iface.push({ op: 'addInterface', entity: B.entityName, clause: 'ports', name, mode, type });
     this.additions.assoc.push({ op: 'addAssoc', arch: archRef(A), label: S.label.name, map: 'port', formal: name, actual: x.name });
     if (mode === 'in') {
-      for (const o of this.otherInstantiations()) this.warnings.push(`new input port '${name}' must also be connected at ${o.arch.entityName}/${o.inst.label.name}`);
+      for (const o of this.otherInstantiations()) this.warnings.push(`新しい入力ポート '${name}' を ${o.arch.entityName}/${o.inst.label.name} でも接続する必要があります`);
     }
-    if (c.cls === 'port' && x.mode === 'out' && dir === 'in') this.warnings.push(`'${x.name}' is an out port of ${A.entityName} that is read (VHDL-2008)`);
+    if (c.cls === 'port' && x.mode === 'out' && dir === 'in') this.warnings.push(`'${x.name}' は ${A.entityName} の out ポートを読み出します（VHDL-2008 が必要）`);
     Object.assign(net, { action: 'new-port', newName: name, mode, type, fields: ['name', 'mode', 'type', 'forceNew'],
-      note: `new port ${name} (${mode}) of ${B.entityName}, mapped ${name} => ${x.name} at ${S.label.name}` });
+      note: `${B.entityName} にポート ${name} (${mode}) を追加し ${S.label.name} で ${name} => ${x.name}` });
     this.nets.push(net);
     return name;
   }
@@ -472,18 +472,18 @@ class StepPlanner {
         const blockStart = T.onlyWsBefore(f.text, ts.start) ? T.lineStart(f.text, ts.start) : ts.start;
         const txt = T.reindent(f.text.slice(blockStart, ts.end), T.indentOf(f.text, ts.start), '');
         this.additions.decl.push({ op: 'addDecl', arch: archRef(dst), text: txt });
-        this.warnings.push(`component declaration ${decl.node.name.name} copied to ${dst.entityName}(${dst.name})`);
+        this.warnings.push(`コンポーネント宣言 ${decl.node.name.name} を ${dst.entityName}(${dst.name}) にコピーします`);
       } else if (decl && !decl.local && !have) {
         if (!new RegExp(`\\buse\\s+[\\w.]*\\b${decl.pkg}\\b`, 'i').test(dst.file.text)) {
-          this.warnings.push(`component ${parts[parts.length - 1].name} comes from package ${decl.pkg}; add a use clause to ${dst.file.rel}`);
+          this.warnings.push(`コンポーネント ${parts[parts.length - 1].name} はパッケージ ${decl.pkg} のものです。${dst.file.rel} に use 節が必要です`);
         }
       } else if (!decl && !have) {
-        this.warnings.push(`no declaration found for component ${parts[parts.length - 1].name}`);
+        this.warnings.push(`コンポーネント ${parts[parts.length - 1].name} の宣言が見つかりません`);
       }
     } else if (parts.length > 1) {
       const lib = parts[0].lower;
       if (lib !== 'work' && !(dst.file.ast.units.some(u => u.kind === 'library' && u.names.some(n => n.lower === lib)))) {
-        this.warnings.push(`library ${parts[0].name} is not declared in ${dst.file.rel}`);
+        this.warnings.push(`${dst.file.rel} でライブラリ ${parts[0].name} が宣言されていません`);
       }
     }
     if (src.file !== dst.file) {
@@ -516,15 +516,15 @@ function samePrefix(a, b) {
  * overrides: { [stepIndex]: { label, nets: { [lowerId]: { name, portName, mode, type, forceNew } } } }
  */
 function planMove(project, srcPath, dstPath, overrides = {}, options = {}) {
-  if (srcPath.length < 2) throw new Error('the root cannot be moved');
+  if (srcPath.length < 2) throw new Error('トップは移動できません');
   if (options.abbr && options.abbr.trim()) {
     const bad = invalidIdentifier(options.abbr.trim().replace(/_$/, ''));
     if (bad) throw new Error(`略称 '${options.abbr}' は使えません（${bad}）`);
   }
   const parent = srcPath.slice(0, -1);
   const pre = samePrefix(srcPath, dstPath);
-  if (pre === srcPath.length) throw new Error('cannot move an instance into itself or its own subtree');
-  if (parent.length === dstPath.length && samePrefix(parent, dstPath) === parent.length) throw new Error('the instance is already there');
+  if (pre === srcPath.length) throw new Error('自分自身やその配下には移動できません');
+  if (parent.length === dstPath.length && samePrefix(parent, dstPath) === parent.length) throw new Error('すでにその階層にあります');
   const lca = samePrefix(parent, dstPath);
   const ups = parent.length - lca;
   const downs = dstPath.slice(lca);
@@ -544,25 +544,25 @@ function planMove(project, srcPath, dstPath, overrides = {}, options = {}) {
   for (let i = 0; i < ups; i++) {
     const { arch: B, chain } = cur.resolvePath(parentPath);
     const last = chain[chain.length - 1];
-    if (last.nested) throw new Error(`${last.inst.label.name} is inside a generate/block statement; moving out of it is not supported`);
+    if (last.nested) throw new Error(`${last.inst.label.name} は generate/block 文の中にあるため、そこからの移動には対応していません`);
     const A = last.parentArch;
     const S = last.inst;
     const U = B.instance(label);
-    if (!U) throw new Error(`instance ${label} not found as a top-level statement of ${B.entityName}`);
+    if (!U) throw new Error(`${B.entityName} の直下にインスタンス ${label} がありません`);
     run('up', { A, B, S, U });
     parentPath = parentPath.slice(0, -1);
   }
   for (const d of downs) {
     const { arch: A } = cur.resolvePath(parentPath);
     const found = A.allInstances().find(x => x.inst.label.lower === d.toLowerCase());
-    if (!found) throw new Error(`instance ${d} not found in ${A.entityName}`);
-    if (found.nested) throw new Error(`${d} is inside a generate/block statement; moving into it is not supported`);
+    if (!found) throw new Error(`${A.entityName} にインスタンス ${d} がありません`);
+    if (found.nested) throw new Error(`${d} は generate/block 文の中にあるため、そこへの移動には対応していません`);
     const S = found.inst;
     const r = cur.resolveInstance(A, S);
-    if (!r.arch) throw new Error(`no architecture found for ${d} (${r.unitName})`);
+    if (!r.arch) throw new Error(`${d} (${r.unitName}) のアーキテクチャが見つかりません`);
     const B = r.arch;
     const U = A.instance(label);
-    if (!U) throw new Error(`instance ${label} not found as a top-level statement of ${A.entityName}`);
+    if (!U) throw new Error(`${A.entityName} の直下にインスタンス ${label} がありません`);
     run('down', { A, B, S, U });
     parentPath = [...parentPath, d];
   }

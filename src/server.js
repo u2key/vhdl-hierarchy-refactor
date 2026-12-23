@@ -6,6 +6,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const Diff = require('diff');
 const { planMove, assocsOf } = require('./refactor');
 const { Workspaces, fail } = require('./workspace');
@@ -118,18 +119,41 @@ function duplicates(project) {
   return [...seen].filter(([, files]) => files.length > 1).map(([name, files]) => ({ name, files }));
 }
 
+/** Changes when the GUI files change, so that open pages know they are outdated. */
+function buildId() {
+  const h = crypto.createHash('sha1');
+  for (const f of fs.readdirSync(PUBLIC).sort()) h.update(f).update(fs.readFileSync(path.join(PUBLIC, f)));
+  return h.digest('hex');
+}
+
+/** Server-sent events: the workspace revision now and after every change (any tab), and the GUI version. */
+function events(req, res, ws, waiting) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+  const build = buildId();
+  const push = rev => {
+    if (!rev) waiting.add(push); // the workspace has been removed
+    res.write(`data: ${JSON.stringify({ rev, build })}\n\n`);
+  };
+  if (ws) ws.listeners.add(push);
+  push(ws ? ws.rev : '');
+  const beat = setInterval(() => res.write(':\n\n'), 25000);
+  res.on('close', () => { clearInterval(beat); waiting.delete(push); if (ws) ws.listeners.delete(push); });
+}
+
 function makeServer(spaces, allow = []) {
   const allowed = addr => {
     if (!allow.length) return true;
     const a = String(addr || '').replace(/^::ffff:/, '');
     return a === '127.0.0.1' || a === '::1' || allow.includes(a);
   };
+  const waiting = new Set(); // event streams of browsers without a workspace
   // handlers get (workspace, query, body); only /api/project and /api/upload work without one
   const api = {
     'GET /api/project': ws => {
-      if (!ws) return { files: [], hierarchy: [], duplicates: [], canUndo: false, undoLabel: null };
+      if (!ws) return { rev: '', files: [], hierarchy: [], duplicates: [], canUndo: false, undoLabel: null };
       const p = ws.project;
       return {
+        rev: ws.rev,
         files: [...p.files.values()].map(f => {
           const r = ws.files.get(f.rel);
           return { rel: f.rel, error: f.error, changed: r.text !== r.orig, lines: f.text.split('\n').length, enc: r.enc || 'ascii', crlf: r.crlf };
@@ -194,6 +218,7 @@ function makeServer(spaces, allow = []) {
       const url = new URL(req.url, 'http://localhost');
       const key = `${req.method} ${url.pathname}`;
       const id = (new RegExp(`(?:^|;\\s*)${COOKIE}=([0-9a-f]{32})(?:;|$)`).exec(req.headers.cookie || '') || [])[1];
+      if (key === 'GET /api/events') return events(req, res, spaces.get(id), waiting);
       if (api[key] || downloads[key] || key === 'POST /api/clear') {
         const body = req.method === 'POST' ? await readBody(req) : null;
         if (key === 'POST /api/clear') { spaces.remove(id); return send(res, 200, { ok: true }); }
@@ -205,7 +230,10 @@ function makeServer(spaces, allow = []) {
         }
         if (!ws && key !== 'GET /api/project') throw fail('アップロードされたファイルがありません', 404);
         if (downloads[key]) return sendFile(res, ...downloads[key](ws, url.searchParams));
-        return send(res, 200, api[key](ws, url.searchParams, body));
+        const result = api[key](ws, url.searchParams, body);
+        // other tabs of this browser may have been waiting for its first upload
+        if (key === 'POST /api/upload') for (const push of waiting) push('new');
+        return send(res, 200, result);
       }
       if (req.method !== 'GET') return send(res, 404, { error: 'not found' });
       const abs = path.join(PUBLIC, path.normalize(url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)));

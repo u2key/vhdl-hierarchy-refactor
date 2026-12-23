@@ -21,13 +21,13 @@ async function withServer(fn) {
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
   const client = () => {
     let cookie = '';
-    return async (method, url, body) => {
+    return Object.assign(async (method, url, body) => {
       const res = await fetch(`http://127.0.0.1:${srv.address().port}${url}`, { method, headers: { cookie }, body: body && JSON.stringify(body) });
       const sc = res.headers.get('set-cookie');
       if (sc) cookie = sc.split(';')[0];
       const buf = Buffer.from(await res.arrayBuffer());
       return { status: res.status, buf, json: /json/.test(res.headers.get('content-type')) ? JSON.parse(buf) : null };
-    };
+    }, { port: srv.address().port });
   };
   try { await fn(client, dir); } finally { srv.closeAllConnections(); srv.close(); fs.rmSync(dir, { recursive: true }); }
 }
@@ -99,3 +99,19 @@ test('text that the encoding cannot represent is rejected', () => {
   ws.upload([{ rel: 'a.vhd', data: iconv.encode('-- 日本語のコメント\n', 'cp932') }]);
   assert.throws(() => ws.setTexts('e', { 'a.vhd': '-- 한국어\n' }), /文字コード/);
 });
+
+test('changes are announced to every open page of the browser', () => withServer(async (client, dir) => {
+  const a = client();
+  await a('POST', '/api/upload', { files: b64(demo) });
+  const id = fs.readdirSync(dir)[0].replace('.json', '');
+  const port = a.port;
+  const res = await fetch(`http://127.0.0.1:${port}/api/events`, { headers: { cookie: `vhr_workspace=${id}` } });
+  const reader = res.body.getReader();
+  const next = async () => JSON.parse(Buffer.from((await reader.read()).value).toString().replace(/^data: /, ''));
+  assert.strictEqual((await next()).rev, (await a('GET', '/api/project')).json.rev);
+  await a('POST', '/api/remove', { rel: 'rtl/top.vhd' });
+  assert.strictEqual((await next()).rev, (await a('GET', '/api/project')).json.rev);
+  await a('POST', '/api/clear');
+  assert.strictEqual((await next()).rev, '');
+  await reader.cancel();
+}));

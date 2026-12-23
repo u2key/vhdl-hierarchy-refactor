@@ -15,7 +15,9 @@
     <button data-pick="folder">フォルダを追加</button>
     <button id="undo" disabled>元に戻す</button>
   </div>
+  <div id="spinner" class="spinner" hidden></div>
   <div id="status" role="status"></div>
+  <div id="progress" class="progress" hidden></div>
 </header>
 
 <main class="layout">
@@ -76,6 +78,7 @@
           </div>
         </div>
         <div id="plan-error" class="alert error" hidden></div>
+        <div id="plan-busy" class="plan-busy" hidden><span class="spinner"></span>計画と差分を計算しています…</div>
         <div id="steps"></div>
         <div class="diff-head">
           <h2>差分プレビュー</h2>
@@ -110,6 +113,7 @@
 </main>
 <input type="file" id="pick-files" multiple hidden>
 <input type="file" id="pick-folder" webkitdirectory hidden>
+<div id="busy" hidden><div><span class="spinner"></span><span id="busy-text"></span></div></div>
 <div id="drop-screen" hidden><div>ドロップしてアップロード</div></div>
 <script src="app.js"></script>
 </body>

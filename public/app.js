@@ -15,6 +15,11 @@ const S = {
   planTimer: null,
   dragId: null,
   file: null,            // {rel, base}
+  pending: 0,            // running requests
+  busy: 0,               // running changes (upload, apply, ...)
+  remoteRev: null,       // newest revision announced by the server
+  build: null,           // version of the GUI files this page was loaded with
+  events: null,
 };
 
 const ACTION_LABEL = {
@@ -44,12 +49,70 @@ function h(tag, attrs = {}, ...children) {
 }
 
 async function api(method, url, body) {
-  const res = await fetch(url, {
-    method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({ error: res.statusText }));
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
+  S.pending++;
+  // quick requests should not flicker
+  const timer = setTimeout(() => { $('#progress').hidden = $('#spinner').hidden = false; }, 150);
+  try {
+    let res;
+    try {
+      res = await fetch(url, {
+        method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch { throw new Error('サーバに接続できません'); }
+    const data = await res.json().catch(() => ({ error: res.statusText }));
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data;
+  } finally {
+    clearTimeout(timer);
+    if (!--S.pending) $('#progress').hidden = $('#spinner').hidden = true;
+  }
+}
+
+/** Run a change (including the redraw that follows it) with the page covered by a "working" message. */
+async function busy(message, fn) {
+  S.busy++;
+  $('#busy-text').textContent = message;
+  const timer = setTimeout(() => { $('#busy').hidden = false; }, 150);
+  try { return await fn(); } catch (e) { status(e.message, 'error'); } finally {
+    clearTimeout(timer);
+    if (!--S.busy) { $('#busy').hidden = true; sync(); }
+  }
+}
+
+// ---------------------------------------------------------------- automatic update
+/** The server announces every change of the workspace, also those made in another tab. */
+function connect() {
+  if (S.events) S.events.close();
+  S.events = null;
+  if (document.hidden) return; // browsers allow only six connections per server; reconnected when shown again
+  const es = S.events = new EventSource('api/events');
+  es.onmessage = ev => {
+    const { rev, build } = JSON.parse(ev.data);
+    if (S.offline) { S.offline = false; status('サーバに再接続しました', 'ok'); }
+    S.remoteRev = rev;
+    if (S.build && S.build !== build) S.outdated = true;
+    S.build = build;
+    sync();
+  };
+  es.onerror = () => {
+    if (S.events !== es) return;
+    S.offline = true;
+    status('サーバに接続できません。再接続を待っています…', 'error');
+    if (es.readyState === EventSource.CLOSED) setTimeout(() => { if (S.events === es) connect(); }, 3000);
+  };
+}
+
+async function sync() {
+  if (S.busy || S.remoteRev === null) return;
+  if (S.outdated && !(S.file && S.file.dirty) && !S.src) { location.reload(); return; }
+  if (S.project && S.remoteRev === S.project.rev) return;
+  S.busy++;
+  try {
+    await loadProject();
+    connect(); // the workspace may be a new one
+    if (S.src && (!S.nodes.has(idOf(S.src)) || (S.dst && !validDrop(idOf(S.src), idOf(S.dst))))) cancelMove();
+    else if (S.src && S.dst) schedulePlan(0);
+  } catch (e) { status(e.message, 'error'); } finally { S.busy--; }
 }
 
 function status(msg, kind = '') {
@@ -64,27 +127,23 @@ const isPrefix = (a, b) => a.length <= b.length && a.every((x, i) => x.toLowerCa
 
 // ---------------------------------------------------------------- project / tree
 async function loadProject(keepSelection = true) {
-  try {
-    const p = await api('GET', '/api/project');
-    S.project = p;
-    S.nodes.clear();
-    const walk = n => { S.nodes.set(n.id, n); n.children.forEach(walk); };
-    p.hierarchy.forEach(walk);
-    $('#undo').disabled = !p.canUndo;
-    $('#undo').title = p.undoLabel ? `元に戻す: ${p.undoLabel}` : '';
-    if (!keepSelection || (S.selected && !S.nodes.has(S.selected))) S.selected = null;
-    renderTree();
-    renderFileErrors();
-    renderFileSelect();
-    renderFiles();
-    renderMoveForm();
-    await refreshEditor();
-    if (S.selected) showDetails(S.selected); else $('#details').replaceChildren();
-    const nErr = p.files.filter(f => f.error).length;
-    status(!p.files.length ? '' : `${p.files.length} ファイル${nErr ? `（解析エラー ${nErr}）` : ''}`, nErr ? 'error' : '');
-  } catch (e) {
-    status(e.message, 'error');
-  }
+  const p = await api('GET', '/api/project');
+  S.project = p;
+  S.nodes.clear();
+  const walk = n => { S.nodes.set(n.id, n); n.children.forEach(walk); };
+  p.hierarchy.forEach(walk);
+  $('#undo').disabled = !p.canUndo;
+  $('#undo').title = p.undoLabel ? `元に戻す: ${p.undoLabel}` : '';
+  if (!keepSelection || (S.selected && !S.nodes.has(S.selected))) S.selected = null;
+  renderTree();
+  renderFileErrors();
+  renderFileSelect();
+  renderFiles();
+  renderMoveForm();
+  await refreshEditor();
+  if (S.selected) showDetails(S.selected); else $('#details').replaceChildren();
+  const nErr = p.files.filter(f => f.error).length;
+  status(!p.files.length ? '' : `${p.files.length} ファイル${nErr ? `（解析エラー ${nErr}）` : ''}`, nErr ? 'error' : '');
 }
 
 function renderFileErrors() {
@@ -209,6 +268,11 @@ function startMove(src, dst) {
 }
 
 function cancelMove() {
+  clearTimeout(S.planTimer);
+  S.planSeq++; // ignore a plan that is still being computed
+  $('#plan-busy').hidden = true;
+  $('#steps').classList.remove('stale');
+  $('#diffs').classList.remove('stale');
   S.src = S.dst = S.plan = null;
   S.overrides = {};
   renderMoveForm();
@@ -247,6 +311,7 @@ function options() {
 
 function schedulePlan(delay = 350) {
   clearTimeout(S.planTimer);
+  $('#apply').disabled = true; // until the preview matches the input again
   S.planTimer = setTimeout(runPlan, delay);
 }
 
@@ -254,7 +319,12 @@ async function runPlan() {
   if (!S.src || !S.dst) return;
   const seq = ++S.planSeq;
   $('#apply').disabled = true;
-  status('計画を計算中…');
+  const timer = setTimeout(() => {
+    if (seq !== S.planSeq) return;
+    $('#plan-busy').hidden = false;
+    $('#steps').classList.add('stale');
+    $('#diffs').classList.add('stale');
+  }, 150);
   try {
     const plan = await api('POST', '/api/plan', { src: S.src, dst: S.dst, overrides: S.overrides, options: options() });
     if (seq !== S.planSeq) return;
@@ -273,6 +343,13 @@ async function runPlan() {
     $('#steps').replaceChildren();
     $('#diffs').replaceChildren();
     status('移動できません', 'error');
+  } finally {
+    clearTimeout(timer);
+    if (seq === S.planSeq) {
+      $('#plan-busy').hidden = true;
+      $('#steps').classList.remove('stale');
+      $('#diffs').classList.remove('stale');
+    }
   }
 }
 
@@ -380,19 +457,17 @@ function renderDiffs() {
 async function applyPlan() {
   if (!S.plan) return;
   $('#apply').disabled = true;
-  try {
-    const r = await api('POST', '/api/apply', { src: S.src, dst: S.dst, overrides: S.overrides, options: options(), expect: S.plan.diffs.map(d => ({ rel: d.rel, unified: d.unified })) });
-    const moved = idOf(r.finalPath);
+  await busy('移動を適用しています…', async () => {
+    let r;
+    try {
+      r = await api('POST', '/api/apply', { src: S.src, dst: S.dst, overrides: S.overrides, options: options(), expect: S.plan.diffs.map(d => ({ rel: d.rel, unified: d.unified })) });
+    } catch (e) { $('#apply').disabled = false; throw e; }
     cancelMove();
+    S.selected = idOf(r.finalPath);
+    for (let i = 1; i < r.finalPath.length; i++) S.collapsed.delete(idOf(r.finalPath.slice(0, i))); // show where it went
     await loadProject();
-    S.selected = S.nodes.has(moved) ? moved : null;
-    renderTree();
-    if (S.selected) showDetails(S.selected);
     status(`適用しました: ${r.changed.join(', ')}（「ファイル」タブからダウンロードできます）`, 'ok');
-  } catch (e) {
-    status(e.message, 'error');
-    $('#apply').disabled = false;
-  }
+  });
 }
 
 // ---------------------------------------------------------------- source tab
@@ -464,7 +539,7 @@ function updateFileState() {
 
 async function saveFile() {
   if (!S.file) return;
-  try {
+  await busy('保存しています…', async () => {
     const text = $('#source').value;
     const r = await api('POST', '/api/file', { rel: S.file.rel, text, base: S.file.base });
     S.file.base = S.file.shown = text;
@@ -473,7 +548,7 @@ async function saveFile() {
     updateFileState();
     status(r.error ? `保存しました（解析エラー: ${r.error}）` : `${S.file.rel} を保存しました`, r.error ? 'error' : 'ok');
     if (S.src && S.dst) schedulePlan(0);
-  } catch (e) { status(e.message, 'error'); }
+  });
 }
 
 function switchTab(name) {
@@ -502,12 +577,12 @@ function renderFiles() {
 }
 
 async function removeFile(rel) {
-  try {
+  await busy('削除しています…', async () => {
     await api('POST', '/api/remove', { rel });
     cancelMove();
     await loadProject();
     status(`${rel} を削除しました（「元に戻す」で戻せます）`, 'ok');
-  } catch (e) { status(e.message, 'error'); }
+  });
 }
 
 const UPLOADABLE = /\.(vhd|vhdl|vho|vhf|zip)$/i;
@@ -542,8 +617,7 @@ async function upload(items) {
   items = items.filter(i => UPLOADABLE.test(i.rel));
   if (!items.length) { status('VHDL ファイル（.vhd / .vhdl）が見つかりません', 'error'); return; }
   if (items.reduce((a, i) => a + i.file.size, 0) > MAX_UPLOAD) { status('合計サイズが大きすぎます（64 MB まで）', 'error'); return; }
-  status(`${items.length} ファイルをアップロード中…`);
-  try {
+  await busy('アップロードして解析しています…', async () => {
     const files = [];
     for (const i of items) files.push({ rel: i.rel, b64: await toBase64(i.file) });
     let r = await api('POST', '/api/upload', { files });
@@ -555,7 +629,7 @@ async function upload(items) {
     await loadProject();
     const nErr = S.project.files.filter(f => f.error).length;
     status(`${r.count} ファイルをアップロードしました${r.replaced ? `（${r.replaced} 件を上書き）` : ''}${nErr ? `・解析エラー ${nErr} 件` : ''}`, nErr ? 'error' : 'ok');
-  } catch (e) { status(e.message, 'error'); }
+  });
 }
 
 for (const b of document.querySelectorAll('[data-pick]')) b.addEventListener('click', () => $(`#pick-${b.dataset.pick}`).click());
@@ -581,26 +655,26 @@ document.addEventListener('drop', async ev => {
 
 $('#clear').addEventListener('click', async () => {
   if (!confirm('アップロードしたファイルと変更履歴をサーバからすべて消去します。元に戻せません。よろしいですか？')) return;
-  try {
+  await busy('消去しています…', async () => {
     await api('POST', '/api/clear', {});
     S.file = null; $('#source').value = ''; updateGutter(); updateFileState();
     cancelMove();
     await loadProject(false);
     switchTab('move');
     status('消去しました', 'ok');
-  } catch (e) { status(e.message, 'error'); }
+  });
 });
 
 // ---------------------------------------------------------------- wiring
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 $('#filter').addEventListener('input', renderTree);
 $('#undo').addEventListener('click', async () => {
-  try {
+  await busy('元に戻しています…', async () => {
     const r = await api('POST', '/api/undo');
     cancelMove();
     await loadProject();
     status(`元に戻しました: ${r.label}`, 'ok');
-  } catch (e) { status(e.message, 'error'); }
+  });
 });
 $('#dst-select').addEventListener('change', ev => { if (ev.target.value) startMove(S.src, pathOf(ev.target.value)); });
 $('#abbr').addEventListener('input', () => schedulePlan());
@@ -617,4 +691,6 @@ $('#source').addEventListener('keydown', ev => {
 $('#save-file').addEventListener('click', saveFile);
 window.addEventListener('beforeunload', ev => { if (S.file && S.file.dirty) { ev.preventDefault(); ev.returnValue = ''; } });
 
-loadProject(false);
+document.addEventListener('visibilitychange', connect);
+
+busy('読み込んでいます…', () => loadProject(false)).then(connect);

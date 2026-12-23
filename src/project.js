@@ -51,10 +51,13 @@ class Project {
     this.files = new Map();
   }
 
-  /** Create a project from an in-memory {rel: text} map . */
-  static fromTexts(root, texts) {
+  /** Create a project from an in-memory {rel: text} map, reusing the parsed files of `prev` whose text is the same . */
+  static fromTexts(root, texts, prev = null) {
     const p = new Project(root);
-    for (const [rel, text] of Object.entries(texts)) p.files.set(rel, new SourceFile(rel, text));
+    for (const [rel, text] of Object.entries(texts)) {
+      const old = prev && prev.files.get(rel);
+      p.files.set(rel, old && old.text === text ? old : new SourceFile(rel, text));
+    }
     p.index();
     return p;
   }

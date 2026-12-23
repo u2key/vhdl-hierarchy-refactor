@@ -28,19 +28,24 @@ class Workspace {
     this.file = file;
     this.files = new Map(Object.entries(data.files || {})); // rel -> {orig, text, enc, bom, crlf}
     this.undo = data.undo || [];                            // [{label, files: {rel: record | null}}]
+    this.listeners = new Set();                             // called with the new revision after every change
+    this.rev = crypto.randomBytes(6).toString('hex');
   }
 
   save() {
-    this._project = null;
+    this._stale = true;
+    this.rev = crypto.randomBytes(6).toString('hex');
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ files: Object.fromEntries(this.files), undo: this.undo }), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
+    for (const f of this.listeners) f(this.rev);
   }
 
   get project() {
-    if (!this._project) {
+    if (!this._project || this._stale) {
       const rels = [...this.files.keys()].sort((a, b) => a.localeCompare(b));
-      this._project = Project.fromTexts('/', Object.fromEntries(rels.map(r => [r, this.files.get(r).text])));
+      this._project = Project.fromTexts('/', Object.fromEntries(rels.map(r => [r, this.files.get(r).text])), this._project);
+      this._stale = false;
     }
     return this._project;
   }
@@ -171,7 +176,9 @@ class Workspaces {
   }
   remove(id) {
     if (!ID.test(id || '')) return;
+    const ws = this.open.get(id);
     this.open.delete(id);
+    if (ws) for (const f of ws.listeners) f('');
     fs.rmSync(this.path(id), { force: true });
   }
   /** Delete workspaces that have not been changed for two weeks. */

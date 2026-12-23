@@ -4,19 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VHDL Hierarchy Refactor</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">VHDL Hierarchy Refactor</div>
-  <form id="open-form" class="rootbox">
-    <label for="root">プロジェクト</label>
-    <input id="root" spellcheck="false" autocomplete="off">
-    <button type="submit">開く</button>
-  </form>
+  <div class="brand"><img src="favicon.svg" alt="" width="22" height="22">VHDL Hierarchy Refactor</div>
   <div class="actions">
-    <button id="reload" title="ディスクから再読込">再読込</button>
+    <button data-pick="files">ファイルを追加</button>
+    <button data-pick="folder">フォルダを追加</button>
     <button id="undo" disabled>元に戻す</button>
   </div>
   <div id="status" role="status"></div>
@@ -37,10 +33,20 @@
     <nav class="tabs">
       <button data-tab="move" class="active">移動</button>
       <button data-tab="source">ソース</button>
+      <button data-tab="files">ファイル<span id="changed-count" class="count" hidden></span></button>
     </nav>
 
     <div id="tab-move" class="tab active">
-      <div id="move-empty" class="empty">
+      <div id="upload-empty" class="upload-zone" hidden>
+        <p class="lead">VHDL ファイルをここにドロップ</p>
+        <p>ファイル・フォルダ・ZIP に対応しています（.vhd / .vhdl 以外は無視します）</p>
+        <div class="zone-buttons">
+          <button class="primary" data-pick="files">ファイルを選択</button>
+          <button data-pick="folder">フォルダを選択</button>
+        </div>
+        <p class="hint">編集はサーバ上のコピーに対して行い、結果はダウンロードします。手元のファイルは変わりません。</p>
+      </div>
+      <div id="move-empty" class="empty" hidden>
         <p>階層ツリーのインスタンスをドラッグして、移動先のモジュールにドロップしてください。</p>
         <p>またはインスタンスを選択し、詳細欄の「移動元にする」「移動先にする」を使います。</p>
       </div>
@@ -73,7 +79,7 @@
         <div id="steps"></div>
         <div class="diff-head">
           <h2>差分プレビュー</h2>
-          <button id="copy-diff">統合 diff をコピー</button>
+          
         </div>
         <div id="diffs"></div>
       </div>
@@ -90,8 +96,21 @@
         <textarea id="source" spellcheck="false" wrap="off"></textarea>
       </div>
     </div>
+
+    <div id="tab-files" class="tab">
+      <div class="files-bar">
+        <a class="btn primary" data-need="changed" href="download/changed.zip">変更分を ZIP でダウンロード</a>
+        <a class="btn" data-need="changed" href="download/changes.patch">patch をダウンロード</a>
+        <a class="btn" data-need="any" href="download/all.zip">すべてを ZIP でダウンロード</a>
+        <button id="clear" class="danger">すべて消去</button>
+      </div>
+      <div id="files"></div>
+    </div>
   </section>
 </main>
+<input type="file" id="pick-files" multiple hidden>
+<input type="file" id="pick-folder" webkitdirectory hidden>
+<div id="drop-screen" hidden><div>ドロップしてアップロード</div></div>
 <script src="app.js"></script>
 </body>
 </html>

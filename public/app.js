@@ -70,16 +70,18 @@ async function loadProject(keepSelection = true) {
     S.nodes.clear();
     const walk = n => { S.nodes.set(n.id, n); n.children.forEach(walk); };
     p.hierarchy.forEach(walk);
-    $('#root').value = p.root;
     $('#undo').disabled = !p.canUndo;
     $('#undo').title = p.undoLabel ? `元に戻す: ${p.undoLabel}` : '';
     if (!keepSelection || (S.selected && !S.nodes.has(S.selected))) S.selected = null;
     renderTree();
     renderFileErrors();
     renderFileSelect();
+    renderFiles();
+    renderMoveForm();
+    await refreshEditor();
     if (S.selected) showDetails(S.selected); else $('#details').replaceChildren();
     const nErr = p.files.filter(f => f.error).length;
-    status(`${p.files.length} ファイル${nErr ? `（解析エラー ${nErr}）` : ''}`, nErr ? 'error' : '');
+    status(!p.files.length ? '' : `${p.files.length} ファイル${nErr ? `（解析エラー ${nErr}）` : ''}`, nErr ? 'error' : '');
   } catch (e) {
     status(e.message, 'error');
   }
@@ -87,7 +89,8 @@ async function loadProject(keepSelection = true) {
 
 function renderFileErrors() {
   const errs = S.project.files.filter(f => f.error);
-  $('#file-errors').replaceChildren(...errs.map(f => h('div', {}, h('a', { href: '#', onclick: ev => { ev.preventDefault(); openFile(f.rel); } }, f.rel), ': ', f.error)));
+  $('#file-errors').replaceChildren(...errs.map(f => h('div', {}, h('a', { href: '#', onclick: ev => { ev.preventDefault(); openFile(f.rel); } }, f.rel), ': ', f.error)),
+    ...S.project.duplicates.map(d => h('div', {}, `エンティティ ${d.name} が複数のファイルにあります: ${d.files.join(', ')}`)));
 }
 
 function validDrop(srcId, targetId) {
@@ -157,15 +160,15 @@ async function showDetails(id) {
   if (!n) return;
   const box = $('#details');
   if (!n.arch) {
-    box.replaceChildren(h('h3', {}, n.label || n.entity), h('div', { class: 'meta' }, `${n.unit || n.entity} の定義（アーキテクチャ）が見つかりません`),
-      n.movable ? h('div', { class: 'btns' }, h('button', { onclick: () => setSrc(pathOf(id)) }, '移動元にする')) : null);
+    box.replaceChildren(h('div', {}, h('h3', {}, n.label || n.entity), h('div', { class: 'meta' }, `${n.unit || n.entity} の定義（アーキテクチャ）が見つかりません`),
+      n.movable ? h('div', { class: 'btns' }, h('button', { onclick: () => setSrc(pathOf(id)) }, '移動元にする')) : null));
     return;
   }
   let d;
   try { d = await api('GET', `/api/node?path=${encodeURIComponent(id)}`); } catch (e) { box.textContent = e.message; return; }
   if (S.selected !== id) return;
   const link = (rel, line) => h('a', { onclick: () => openFile(rel, line) }, `${rel}:${line}`);
-  box.replaceChildren(
+  box.replaceChildren(h('div', {},
     h('h3', {}, n.label ? `${n.label} : ${d.entity}(${d.arch})` : `${d.entity}(${d.arch})`),
     h('div', { class: 'meta' },
       d.instance ? [h('div', {}, 'インスタンス ', link(d.instance.file, d.instance.line))] : null,
@@ -178,7 +181,7 @@ async function showDetails(id) {
     d.instance ? [h('div', { class: 'sec' }, `接続（${d.instance.parent} 内）`),
       h('table', {}, d.instance.assocs.map(a => h('tr', {}, h('td', {}, a.formal || '?'), h('td', {}, a.mode || (a.map === 'generic' ? 'generic' : '')), h('td', {}, '=> ' + a.actual))))]
       : [h('div', { class: 'sec' }, 'ポート'), h('table', {}, d.ports.map(p => h('tr', {}, h('td', {}, p.name), h('td', {}, p.mode), h('td', {}, p.type))))],
-  );
+  ));
 }
 
 // ---------------------------------------------------------------- move planning
@@ -213,7 +216,9 @@ function cancelMove() {
 }
 
 function renderMoveForm() {
-  $('#move-empty').hidden = !!S.src;
+  const any = S.project && S.project.files.length > 0;
+  $('#upload-empty').hidden = !S.project || any;
+  $('#move-empty').hidden = !any || !!S.src;
   $('#move-panel').hidden = !S.src;
   if (!S.src) return;
   $('#src-path').textContent = idOf(S.src);
@@ -383,7 +388,7 @@ async function applyPlan() {
     S.selected = S.nodes.has(moved) ? moved : null;
     renderTree();
     if (S.selected) showDetails(S.selected);
-    status(`適用しました: ${r.changed.join(', ')}`, 'ok');
+    status(`適用しました: ${r.changed.join(', ')}（「ファイル」タブからダウンロードできます）`, 'ok');
   } catch (e) {
     status(e.message, 'error');
     $('#apply').disabled = false;
@@ -398,12 +403,30 @@ function renderFileSelect() {
     ...S.project.files.map(f => h('option', { value: f.rel, selected: f.rel === cur }, f.rel + (f.error ? '  ⚠' : ''))));
 }
 
+/** Show the server's text again after an operation changed or removed the open file; unsaved edits are kept. */
+async function refreshEditor() {
+  if (!S.file) return;
+  if (!S.project.files.some(f => f.rel === S.file.rel)) {
+    S.file = null;
+    $('#source').value = '';
+  } else if (!S.file.dirty) {
+    const f = await api('GET', `/api/file?rel=${encodeURIComponent(S.file.rel)}`);
+    if (f.text !== S.file.base) {
+      $('#source').value = f.text;
+      S.file.base = f.text;
+      S.file.shown = $('#source').value;
+    }
+  }
+  updateGutter();
+  updateFileState();
+}
+
 async function openFile(rel, line) {
   if (S.file && S.file.dirty && !confirm(`${S.file.rel} の未保存の変更を破棄しますか？`)) return;
   try {
     const f = await api('GET', `/api/file?rel=${encodeURIComponent(rel)}`);
-    S.file = { rel, base: f.text, dirty: false };
     $('#source').value = f.text;
+    S.file = { rel, base: f.text, shown: $('#source').value, dirty: false }; // the textarea normalizes line ends
     $('#file-select').value = rel;
     updateGutter();
     updateFileState();
@@ -433,7 +456,7 @@ function updateFileState() {
   const st = $('#file-state');
   if (!S.file) { st.textContent = ''; $('#save-file').disabled = true; return; }
   const err = (S.project.files.find(f => f.rel === S.file.rel) || {}).error;
-  S.file.dirty = $('#source').value !== S.file.base;
+  S.file.dirty = $('#source').value !== S.file.shown;
   $('#save-file').disabled = !S.file.dirty;
   st.className = S.file.dirty ? 'dirty' : err ? 'error' : '';
   st.textContent = S.file.dirty ? '未保存' : err ? `解析エラー: ${err}` : '保存済み';
@@ -444,7 +467,8 @@ async function saveFile() {
   try {
     const text = $('#source').value;
     const r = await api('POST', '/api/file', { rel: S.file.rel, text, base: S.file.base });
-    S.file.base = text;
+    S.file.base = S.file.shown = text;
+    S.file.dirty = false;
     await loadProject();
     updateFileState();
     status(r.error ? `保存しました（解析エラー: ${r.error}）` : `${S.file.rel} を保存しました`, r.error ? 'error' : 'ok');
@@ -457,26 +481,125 @@ function switchTab(name) {
   for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.id === `tab-${name}`);
 }
 
+// ---------------------------------------------------------------- files tab / upload
+function renderFiles() {
+  const files = S.project.files;
+  const nChanged = files.filter(f => f.changed).length;
+  $('#changed-count').hidden = !nChanged;
+  $('#changed-count').textContent = nChanged;
+  $('#changed-count').title = `アップロード時から変更されたファイル ${nChanged} 件`;
+  for (const a of document.querySelectorAll('.files-bar [data-need]')) a.classList.toggle('disabled', !(a.dataset.need === 'changed' ? nChanged : files.length));
+  $('#clear').disabled = !files.length;
+  $('#files').replaceChildren(!files.length ? h('div', { class: 'empty' }, 'まだファイルがありません') : h('table', { class: 'files' },
+    h('tr', {}, ['ファイル', '状態', '行数', '文字コード / 改行', ''].map(t => h('th', {}, t))),
+    files.map(f => h('tr', {},
+      h('td', { class: 'rel' }, h('a', { onclick: () => openFile(f.rel) }, f.rel)),
+      h('td', {}, f.error ? h('span', { class: 'badge error', title: f.error }, '解析エラー') : null, f.changed ? h('span', { class: 'badge changed' }, '変更あり') : null),
+      h('td', {}, f.lines),
+      h('td', {}, `${f.enc.toUpperCase()} / ${f.crlf ? 'CRLF' : 'LF'}`),
+      h('td', {}, h('a', { href: `download/file?rel=${encodeURIComponent(f.rel)}` }, 'ダウンロード'),
+        h('button', { class: 'link', onclick: () => removeFile(f.rel) }, '削除'))))));
+}
+
+async function removeFile(rel) {
+  try {
+    await api('POST', '/api/remove', { rel });
+    cancelMove();
+    await loadProject();
+    status(`${rel} を削除しました（「元に戻す」で戻せます）`, 'ok');
+  } catch (e) { status(e.message, 'error'); }
+}
+
+const UPLOADABLE = /\.(vhd|vhdl|vho|vhf|zip)$/i;
+const MAX_UPLOAD = 64 * 1024 * 1024;
+
+/** Files under a dropped entry as [{rel, file}]; readEntries returns at most 100 entries per call. */
+async function walkEntry(entry, prefix = '') {
+  if (entry.isFile) {
+    if (!UPLOADABLE.test(entry.name)) return [];
+    return [{ rel: prefix + entry.name, file: await new Promise((ok, ng) => entry.file(ok, ng)) }];
+  }
+  if (['.git', '.svn', '.hg', 'node_modules'].includes(entry.name)) return [];
+  const reader = entry.createReader();
+  const out = [];
+  for (;;) {
+    const batch = await new Promise((ok, ng) => reader.readEntries(ok, ng));
+    if (!batch.length) return out;
+    for (const e of batch) out.push(...await walkEntry(e, `${prefix}${entry.name}/`));
+  }
+}
+
+function toBase64(file) {
+  return new Promise((ok, ng) => {
+    const r = new FileReader();
+    r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1));
+    r.onerror = () => ng(new Error(`${file.name} を読めません`));
+    r.readAsDataURL(file);
+  });
+}
+
+async function upload(items) {
+  items = items.filter(i => UPLOADABLE.test(i.rel));
+  if (!items.length) { status('VHDL ファイル（.vhd / .vhdl）が見つかりません', 'error'); return; }
+  if (items.reduce((a, i) => a + i.file.size, 0) > MAX_UPLOAD) { status('合計サイズが大きすぎます（64 MB まで）', 'error'); return; }
+  status(`${items.length} ファイルをアップロード中…`);
+  try {
+    const files = [];
+    for (const i of items) files.push({ rel: i.rel, b64: await toBase64(i.file) });
+    let r = await api('POST', '/api/upload', { files });
+    if (r.needConfirm) {
+      if (!confirm(`次のファイルはこのツールで変更済みです。アップロードしたもので上書きしますか？\n\n${r.needConfirm.join('\n')}`)) { status('アップロードを中止しました'); return; }
+      r = await api('POST', '/api/upload', { files, overwrite: true });
+    }
+    cancelMove();
+    await loadProject();
+    const nErr = S.project.files.filter(f => f.error).length;
+    status(`${r.count} ファイルをアップロードしました${r.replaced ? `（${r.replaced} 件を上書き）` : ''}${nErr ? `・解析エラー ${nErr} 件` : ''}`, nErr ? 'error' : 'ok');
+  } catch (e) { status(e.message, 'error'); }
+}
+
+for (const b of document.querySelectorAll('[data-pick]')) b.addEventListener('click', () => $(`#pick-${b.dataset.pick}`).click());
+for (const id of ['#pick-files', '#pick-folder']) {
+  $(id).addEventListener('change', ev => {
+    const items = [...ev.target.files].map(f => ({ rel: f.webkitRelativePath || f.name, file: f }));
+    ev.target.value = '';
+    if (items.length) upload(items);
+  });
+}
+// Files dragged in from outside the page, not instances dragged inside the tree.
+const isFileDrag = ev => ev.dataTransfer && [...ev.dataTransfer.types].includes('Files');
+document.addEventListener('dragover', ev => { if (isFileDrag(ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; $('#drop-screen').hidden = false; } });
+document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) $('#drop-screen').hidden = true; });
+document.addEventListener('drop', async ev => {
+  if (!isFileDrag(ev)) return;
+  ev.preventDefault();
+  $('#drop-screen').hidden = true;
+  // the entries must be taken before the first await
+  const entries = [...ev.dataTransfer.items].filter(i => i.kind === 'file').map(i => i.webkitGetAsEntry()).filter(Boolean);
+  try { upload((await Promise.all(entries.map(e => walkEntry(e)))).flat()); } catch (e) { status(`読み込めません: ${e.message}`, 'error'); }
+});
+
+$('#clear').addEventListener('click', async () => {
+  if (!confirm('アップロードしたファイルと変更履歴をサーバからすべて消去します。元に戻せません。よろしいですか？')) return;
+  try {
+    await api('POST', '/api/clear', {});
+    S.file = null; $('#source').value = ''; updateGutter(); updateFileState();
+    cancelMove();
+    await loadProject(false);
+    switchTab('move');
+    status('消去しました', 'ok');
+  } catch (e) { status(e.message, 'error'); }
+});
+
 // ---------------------------------------------------------------- wiring
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 $('#filter').addEventListener('input', renderTree);
-$('#reload').addEventListener('click', async () => { await loadProject(); if (S.src && S.dst) schedulePlan(0); });
 $('#undo').addEventListener('click', async () => {
   try {
     const r = await api('POST', '/api/undo');
     cancelMove();
     await loadProject();
-    if (S.file && r.restored.includes(S.file.rel)) { S.file.dirty = false; openFile(S.file.rel); }
     status(`元に戻しました: ${r.label}`, 'ok');
-  } catch (e) { status(e.message, 'error'); }
-});
-$('#open-form').addEventListener('submit', async ev => {
-  ev.preventDefault();
-  try {
-    await api('POST', '/api/open', { root: $('#root').value.trim() });
-    cancelMove();
-    S.file = null; $('#source').value = ''; updateGutter(); updateFileState();
-    await loadProject(false);
   } catch (e) { status(e.message, 'error'); }
 });
 $('#dst-select').addEventListener('change', ev => { if (ev.target.value) startMove(S.src, pathOf(ev.target.value)); });
@@ -485,12 +608,6 @@ $('#opt-remove-unused').addEventListener('change', () => schedulePlan(0));
 $('#opt-add-use').addEventListener('change', () => schedulePlan(0));
 $('#cancel-move').addEventListener('click', cancelMove);
 $('#apply').addEventListener('click', applyPlan);
-$('#copy-diff').addEventListener('click', async () => {
-  if (!S.plan) return;
-  const text = S.plan.diffs.map(d => d.unified).join('');
-  try { await navigator.clipboard.writeText(text); status('統合 diff をコピーしました', 'ok'); }
-  catch { status('クリップボードにコピーできませんでした', 'error'); }
-});
 $('#file-select').addEventListener('change', ev => { if (ev.target.value) openFile(ev.target.value); });
 $('#source').addEventListener('input', () => { updateGutter(); updateFileState(); });
 $('#source').addEventListener('scroll', syncGutter);

@@ -1,0 +1,22 @@
+{
+  "name": "vhdl-hierarchy-refactor",
+  "version": "0.1.0",
+  "description": "Browser-based GUI tool to move VHDL instances across the design hierarchy with minimal, diff-friendly edits",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "src/server.js",
+  "bin": {
+    "vhdl-hierarchy-refactor": "src/server.js"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "diff": "^9.0.0",
+    "peggy": "^5.1.1"
+  }
+}

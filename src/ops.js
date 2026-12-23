@@ -4,7 +4,7 @@
 // state, turned into minimal text edits on one file, applied, and the file is
 // re-parsed. Executing operations one by one keeps every edit simple and
 // guarantees that later operations see up-to-date positions.
-const { Project, SourceFile } = require('./project');
+const { Project, SourceFile, flattenInterface } = require('./project');
 const { tightSpan } = require('./lexer');
 const T = require('./textedit');
 
@@ -62,10 +62,21 @@ function findIface(ent, clauseName, lower) {
   return list.find(p => p.lower === lower) || null;
 }
 
+/** The entity, or with op.comp one of its component declarations, whose generics/ports an operation edits. */
+function interfaceOwner(project, op) {
+  const ent = project.entity(op.entity);
+  if (!ent) throw new Error(`entity ${op.entity} not found`);
+  if (!op.comp) return ent;
+  const key = JSON.stringify(op.comp);
+  const c = project.componentDeclsOf(ent.lower).find(d => JSON.stringify(d.ref) === key);
+  if (!c) throw new Error(`component ${op.entity} not found`);
+  return { name: ent.name, file: c.file, node: c.node, generics: flattenInterface(c.file, c.node.generics), ports: flattenInterface(c.file, c.node.ports) };
+}
+
 const handlers = {
   addInterface(project, op) {
-    const ent = project.entity(op.entity);
-    if (!ent) throw new Error(`entity ${op.entity} not found`);
+    const ent = interfaceOwner(project, op);
+    if (op.comp && findIface(ent, op.clause, op.name.toLowerCase())) return { file: ent.file, edits: [] };
     const file = ent.file, text = file.text, node = ent.node;
     const isPort = op.clause === 'ports';
     const clause = isPort ? node.ports : node.generics;
@@ -79,15 +90,19 @@ const handlers = {
     const item = `${op.name} : ${isPort ? op.mode + ' ' : ''}${op.type}${op.default ? ' := ' + op.default : ''}`;
     let anchor;
     if (isPort && node.generics) anchor = node.generics.semi + 1;
-    else anchor = T.nextTokenAt(text, node.name.end).end; // `is`
+    else {
+      const is = T.nextTokenAt(text, node.name.end); // optional in component declarations
+      anchor = is && is.lower === 'is' ? is.end : node.name.end;
+    }
     const kw = isPort ? 'port' : 'generic';
     return { file, edits: [T.insertLinesAfter(text, anchor, [`${ind}${kw} (`, `${ind}${unit}${item}`, `${ind});`])] };
   },
 
   removeInterface(project, op) {
-    const ent = project.entity(op.entity);
+    const ent = interfaceOwner(project, op);
     const file = ent.file, text = file.text;
     const p = findIface(ent, op.clause, op.name.toLowerCase());
+    if (!p && op.comp) return { file, edits: [] };
     if (!p) throw new Error(`${op.clause === 'ports' ? 'port' : 'generic'} ${op.name} not found in ${ent.name}`);
     const elem = p.elem;
     const names = elem.names;
@@ -104,11 +119,18 @@ const handlers = {
   },
 
   changePortMode(project, op) {
-    const ent = project.entity(op.entity);
+    const ent = interfaceOwner(project, op);
     const file = ent.file, text = file.text;
     const p = findIface(ent, 'ports', op.name.toLowerCase());
+    if (!p && op.comp) return { file, edits: [] };
     if (!p) throw new Error(`port ${op.name} not found in ${ent.name}`);
-    if (p.elem.names.length > 1) throw new Error(`cannot change the mode of ${op.name}: declared together with other ports`);
+    if (p.elem.names.length > 1) {
+      // `a, b : out t` -> one element per name, keeping the port order
+      const ts = tight(file, p.elem);
+      const sep = T.onlyWsBefore(text, ts.start) ? `;\n${T.indentOf(text, ts.start)}` : '; ';
+      const items = p.elem.names.map(n => `${n.name} : ${n.lower === p.lower ? op.mode : p.mode} ${p.typeText}${p.defaultText ? ' := ' + p.defaultText : ''}`);
+      return { file, edits: [{ start: ts.start, end: ts.end, text: items.join(sep) }] };
+    }
     const elem = p.elem;
     if (elem.mode) {
       return { file, edits: [{ start: elem.mode.start, end: elem.subtype.start, text: padKeep(op.mode, elem.subtype.start - elem.mode.start) }] };
@@ -214,19 +236,26 @@ const handlers = {
     return { file, edits: [T.insertLinesBefore(text, node.begin, T.reindent(declText, '', indent).split('\n'))] };
   },
 
-  /** Add a use clause (and its library clause when missing) after the last context item of the unit. */
+  /**
+   * Add a use clause (and its library clause when missing) after the last context item of a unit:
+   * op.arch (or its entity when in the same file), op.pkg, or op.entity.
+   */
   addContext(project, op) {
-    const arch = getArch(project, op.arch);
-    const file = arch.file, text = file.text;
+    let file, target;
+    if (op.arch) {
+      const arch = getArch(project, op.arch), ent = arch.entity;
+      file = arch.file;
+      target = ent && ent.file === file ? ent.node : arch.node;
+    } else ({ file, node: target } = op.pkg ? project.packages.get(op.pkg.toLowerCase()) : project.entity(op.entity));
+    const text = file.text;
     const units = file.ast.units;
-    const ent = arch.entity;
-    const target = ent && ent.file === file ? ent.node : arch.node;
+    const norm = t => t.replace(/\s+/g, '').toLowerCase();
     let i = units.indexOf(target) - 1;
-    let lastCtx = null, firstCtx = null;
+    let lastCtx = null;
     const libs = new Set(['work', 'std']);
     while (i >= 0 && ['library', 'use', 'contextref'].includes(units[i].kind)) {
       if (!lastCtx) lastCtx = units[i];
-      firstCtx = units[i];
+      if (units[i].kind === 'use' && norm(file.tightText(units[i])) === norm(op.text)) return { file, edits: [] };
       if (units[i].kind === 'library') units[i].names.forEach(n => libs.add(n.lower));
       i--;
     }

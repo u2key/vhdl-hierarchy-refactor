@@ -74,6 +74,9 @@ function classify(arch, lower) {
   return { cls: 'external', info: null };
 }
 
+const STANDARD_TYPES = new Set(`std_logic std_ulogic std_logic_vector std_ulogic_vector bit bit_vector boolean integer natural
+positive real time string character`.split(/\s+/));
+
 class StepPlanner {
   /**
    * kind 'up':   U is in B (the architecture of instance S), S is in A. U moves to A.
@@ -312,6 +315,7 @@ class StepPlanner {
     this.label = label;
     // positional association removals must run from the highest index down
     this.removals.sort((a, b) => (a.op === 'removeAssoc' && b.op === 'removeAssoc') ? (b.index ?? -1) - (a.index ?? -1) : 0);
+    this.updateComponentDecls();
     const ops = [...this.removals, ...this.additions.iface, ...this.additions.decl, ...this.additions.assoc, ...this.additions.stmt];
     return {
       kind: this.kind,
@@ -400,7 +404,7 @@ class StepPlanner {
     const abbr = (this.options.abbr || '').trim();
     const pname = this.alloc(B, abbr ? this.nameBase(x.nameTok.lower, x.name) : x.name + suffix, ov.portName, net);
     const sname = this.alloc(A, this.nameBase(x.nameTok.lower, x.name), ov.name, net);
-    this.additions.iface.push({ op: 'addInterface', entity: B.entityName, clause: 'ports', name: pname, mode: ov.mode || pmode, type: x.typeText });
+    this.additions.iface.push({ op: 'addInterface', entity: B.entityName, clause: 'ports', name: pname, mode: ov.mode || pmode, type: this.portType(B, x.typeText) });
     if (dir === 'in') this.additions.stmt.push({ op: 'addStatement', arch: archRef(B), text: `${pname} <= ${x.name};` });
     else if (dir === 'out') this.additions.stmt.push({ op: 'addStatement', arch: archRef(B), text: `${x.name} <= ${pname};` });
     else this.warnings.push(`inout の信号 '${x.name}' をポート '${pname}' で外に出しました。${B.entityName} 内の接続は手で行ってください`);
@@ -445,7 +449,7 @@ class StepPlanner {
     }
     const name = this.alloc(B, this.nameBase(lower, x.name), ov.name, net);
     const mode = ov.mode || modeFromDir(dir);
-    const type = ov.type || this.translate(type0, `type of ${c.cls} ${x.name}`);
+    const type = ov.type || this.translate(this.portType(A, type0), `type of ${c.cls} ${x.name}`);
     this.additions.iface.push({ op: 'addInterface', entity: B.entityName, clause: 'ports', name, mode, type });
     this.additions.assoc.push({ op: 'addAssoc', arch: archRef(A), label: S.label.name, map: 'port', formal: name, actual: x.name });
     if (mode === 'in') {
@@ -456,6 +460,62 @@ class StepPlanner {
       note: `${B.entityName} にポート ${name} (${mode}) を追加し ${S.label.name} で ${name} => ${x.name}` });
     this.nets.push(net);
     return name;
+  }
+
+  /** Repeat every change of B's generics/ports in the component declarations of B. */
+  updateComponentDecls() {
+    const { project, src, B } = this;
+    const INTERFACE = ['addInterface', 'removeInterface', 'changePortMode'];
+    const added = this.additions.iface.slice();
+    const removed = this.removals.filter(o => INTERFACE.includes(o.op));
+    if (added.length && B.entity.file !== B.file) this.ensureTypesVisible({ entity: B.entityName }, B.entity.file, added);
+    if (!added.length && !removed.length) return;
+    const decls = project.componentDeclsOf(B.entityLower);
+    for (const { ref, file } of decls) {
+      for (const o of removed) this.removals.push({ ...o, comp: ref });
+      for (const o of added) this.additions.iface.push({ ...o, comp: ref });
+      if (file !== src.file) this.ensureTypesVisible(ref, file, added);
+    }
+    if (decls.length) this.warnings.push(`${B.entityName} のコンポーネント宣言にも反映します（${[...new Set(decls.map(d => d.file.rel))].join(', ')}）`);
+  }
+
+  /** Bring the use clauses of the source file to a unit that receives ports of a type it does not mention yet. */
+  ensureTypesVisible(unit, file, ifaces) {
+    const { src } = this;
+    const known = new Set(tokenize(file.text).map(t => t.lower));
+    const unknown = ifaces.some(o => { const t = tokenize(o.type)[0]; return !STANDARD_TYPES.has(t.lower) && !known.has(t.lower); });
+    if (!unknown) return;
+    const norm = (f, u) => f.tightText(u).replace(/\s+/g, ' ').toLowerCase();
+    const uses = f => f.ast.units.filter(u => u.kind === 'use').map(u => norm(f, u));
+    const have = new Set(uses(file));
+    for (const clause of new Set(uses(src.file))) {
+      if (have.has(clause)) continue;
+      if (this.options.addUse === false) { this.warnings.push(`${file.rel} に '${clause}' がありません（${src.file.rel} では使用）`); continue; }
+      const lib = /^use\s+([a-z]\w*)\./i.exec(clause);
+      this.additions.decl.push({ op: 'addContext', ...unit, text: clause, lib: lib ? lib[1] : null });
+      this.warnings.push(`${file.rel} に '${clause}' を追加します`);
+    }
+  }
+
+  /**
+   * Type for a new port: constants of the architecture are not visible in the entity, so they are replaced
+   * by their value; types declared in the architecture cannot be used in a port at all.
+   */
+  portType(arch, text, depth = 0) {
+    const edits = [];
+    for (const t of freeIdentifiers(text, 0, text.length)) {
+      const c = classify(arch, t.lower);
+      if (c.cls === 'constant' && c.info.decl.default && depth < 8) {
+        const v = this.portType(arch, arch.file.tightText(c.info.decl.default), depth + 1);
+        edits.push({ start: t.start, end: t.end, text: isSimpleToken(v) ? v : `(${v})` });
+      } else if (arch.node.decls.some(d => (d.kind === 'type' || d.kind === 'decl') && (() => {
+        const k = tokenize(arch.file.text, d.start, d.end);
+        return ['type', 'subtype'].includes(k[0].lower) && k[1].lower === t.lower;
+      })())) {
+        this.warnings.push(`型 ${t.text} は ${arch.entityName}(${arch.name}) の中で宣言されているため、ポートに使えません。パッケージに移してください`);
+      }
+    }
+    return T.applyEdits(text, edits);
   }
 
   checkUnitVisibility() {

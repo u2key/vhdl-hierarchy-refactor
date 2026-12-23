@@ -137,6 +137,21 @@ class Project {
     return { ports: [], generics: [], source: null, resolved: r };
   }
 
+  /** Component declarations of an entity: [{ref, file, node}]; `ref` locates the declaration for ops.js. */
+  componentDeclsOf(lower) {
+    const out = [];
+    for (const a of this.archs) {
+      for (const d of a.node.decls) {
+        if (d.kind === 'component' && d.name.lower === lower) out.push({ ref: { arch: { entity: a.entityName, arch: a.name } }, file: a.file, node: d });
+      }
+    }
+    for (const pkg of this.packages.values()) {
+      const c = pkg.components.get(lower);
+      if (c) out.push({ ref: { pkg: pkg.name }, file: c.file, node: c.node });
+    }
+    return out;
+  }
+
   /** All instantiations of an entity anywhere in the project: [{arch, inst}] */
   instantiationsOf(entityLower) {
     const out = [];

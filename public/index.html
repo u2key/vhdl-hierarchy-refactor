@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VHDL Hierarchy Refactor</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">VHDL Hierarchy Refactor</div>
+  <form id="open-form" class="rootbox">
+    <label for="root">プロジェクト</label>
+    <input id="root" spellcheck="false" autocomplete="off">
+    <button type="submit">開く</button>
+  </form>
+  <div class="actions">
+    <button id="reload" title="ディスクから再読込">再読込</button>
+    <button id="undo" disabled>元に戻す</button>
+  </div>
+  <div id="status" role="status"></div>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <div class="pane-head">
+      <span>階層</span>
+      <input id="filter" placeholder="絞り込み" spellcheck="false">
+    </div>
+    <div id="tree" class="tree"></div>
+    <div id="file-errors"></div>
+    <div id="details" class="details"></div>
+  </aside>
+
+  <section class="work">
+    <nav class="tabs">
+      <button data-tab="move" class="active">移動</button>
+      <button data-tab="source">ソース</button>
+    </nav>
+
+    <div id="tab-move" class="tab active">
+      <div id="move-empty" class="empty">
+        <p>階層ツリーのインスタンスをドラッグして、移動先のモジュールにドロップしてください。</p>
+        <p>またはインスタンスを選択し、詳細欄の「移動元にする」「移動先にする」を使います。</p>
+      </div>
+      <div id="move-panel" hidden>
+        <div class="move-form">
+          <div class="field">
+            <span class="field-label">移動元</span>
+            <code id="src-path"></code>
+          </div>
+          <div class="arrow">→</div>
+          <div class="field">
+            <label class="field-label" for="dst-select">移動先</label>
+            <select id="dst-select"></select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="abbr">略称</label>
+            <input id="abbr" spellcheck="false" autocomplete="off" size="10">
+            <span class="hint">新しい信号・ポート名を「略称_ポート名」にします</span>
+          </div>
+          <div class="field checks">
+            <label><input type="checkbox" id="opt-remove-unused"> 未使用になる信号・ポートを削除</label>
+            <label><input type="checkbox" id="opt-add-use" checked> 不足する use 節を追加</label>
+          </div>
+          <div class="field buttons">
+            <button id="cancel-move">取消</button>
+            <button id="apply" class="primary" disabled>適用</button>
+          </div>
+        </div>
+        <div id="plan-error" class="alert error" hidden></div>
+        <div id="steps"></div>
+        <div class="diff-head">
+          <h2>差分プレビュー</h2>
+          <button id="copy-diff">統合 diff をコピー</button>
+        </div>
+        <div id="diffs"></div>
+      </div>
+    </div>
+
+    <div id="tab-source" class="tab">
+      <div class="source-bar">
+        <select id="file-select"></select>
+        <span id="file-state"></span>
+        <button id="save-file" disabled>保存</button>
+      </div>
+      <div class="editor">
+        <pre id="gutter" class="gutter" aria-hidden="true"></pre>
+        <textarea id="source" spellcheck="false" wrap="off"></textarea>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

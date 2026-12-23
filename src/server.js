@@ -13,11 +13,12 @@ const PUBLIC = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
 function parseArgs(argv) {
-  const o = { port: 33334, host: '127.0.0.1', root: process.cwd() };
+  const o = { port: 33334, host: '127.0.0.1', root: process.cwd(), allow: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port' || a === '-p') o.port = Number(argv[++i]);
     else if (a === '--host') o.host = argv[++i];
+    else if (a === '--allow') o.allow.push(...argv[++i].split(',').map(x => x.trim()).filter(Boolean));
     else if (a === '--help' || a === '-h') o.help = true;
     else o.root = path.resolve(a);
   }
@@ -110,7 +111,12 @@ function readBody(req) {
   });
 }
 
-function makeServer(state) {
+function makeServer(state, allow = []) {
+  const allowed = addr => {
+    if (!allow.length) return true;
+    const a = String(addr || '').replace(/^::ffff:/, '');
+    return a === '127.0.0.1' || a === '::1' || allow.includes(a);
+  };
   const api = {
     'GET /api/project': () => {
       const p = state.load();
@@ -179,6 +185,7 @@ function makeServer(state) {
   };
 
   return http.createServer(async (req, res) => {
+    if (!allowed(req.socket.remoteAddress)) { res.writeHead(403); return res.end('forbidden'); }
     const url = new URL(req.url, 'http://localhost');
     const key = `${req.method} ${url.pathname}`;
     try {
@@ -202,11 +209,19 @@ function makeServer(state) {
 if (require.main === module) {
   const o = parseArgs(process.argv.slice(2));
   if (o.help) {
-    console.log('使い方: node src/server.js [プロジェクトディレクトリ] [--port 33334] [--host 127.0.0.1]');
+    console.log([
+      '使い方: node src/server.js [プロジェクトディレクトリ] [オプション]',
+      '  --port N        待ち受けポート（既定 33334）',
+      '  --host ADDR     待ち受けアドレス（既定 127.0.0.1。他のPCから使うなら 0.0.0.0）',
+      '  --allow IP,...  接続を許可するクライアントIP（指定時はこれと localhost のみ許可）',
+    ].join('\n'));
     process.exit(0);
   }
   const state = new State(o.root);
-  makeServer(state).listen(o.port, o.host, () => {
+  if (o.host !== '127.0.0.1' && o.host !== 'localhost' && !o.allow.length) {
+    console.warn('警告: ファイルを書き換えられるサーバを外部に公開しています。--allow で接続元を制限してください');
+  }
+  makeServer(state, o.allow).listen(o.port, o.host, () => {
     console.log(`vhdl-hierarchy-refactor: http://${o.host === '0.0.0.0' ? 'localhost' : o.host}:${o.port}/  (project: ${state.root})`);
   });
 }

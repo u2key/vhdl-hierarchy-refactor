@@ -452,7 +452,7 @@ class StepPlanner {
       for (const o of this.otherInstantiations()) this.warnings.push(`新しい入力ポート '${name}' を ${o.arch.entityName}/${o.inst.label.name} でも接続する必要があります`);
     }
     if (c.cls === 'port' && x.mode === 'out' && dir === 'in') this.warnings.push(`'${x.name}' は ${A.entityName} の out ポートを読み出します（VHDL-2008 が必要）`);
-    Object.assign(net, { action: 'new-port', newName: name, mode, type, fields: ['name', 'mode', 'type', 'forceNew'],
+    Object.assign(net, { action: 'new-port', newName: name, mode, type, fields: ['name', 'mode', 'type'],
       note: `${B.entityName} にポート ${name} (${mode}) を追加し ${S.label.name} で ${name} => ${x.name}` });
     this.nets.push(net);
     return name;

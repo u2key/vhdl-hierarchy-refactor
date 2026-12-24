@@ -115,3 +115,19 @@ test('changes are announced to every open page of the browser', () => withServer
   assert.strictEqual((await next()).rev, '');
   await reader.cancel();
 }));
+
+test('parsing reports its progress and skips files that are already parsed', async () => {
+  const { ws } = new Workspaces(tmp()).create();
+  ws.upload(demo);
+  const run = async () => { const out = []; await ws.parse(p => out.push(p)); return out; };
+  const first = await run();
+  assert.deepStrictEqual([first[0].files, first[0].totalFiles], [0, 4]);
+  const last = first[first.length - 1];
+  assert.deepStrictEqual([last.files, last.done], [4, last.total]);
+  const sf = ws.parsed.get('rtl/top.vhd');
+  assert.strictEqual(ws.project.files.get('rtl/top.vhd'), sf);
+  ws.setTexts('edit', { 'rtl/core.vhd': ws.files.get('rtl/core.vhd').text + '-- x\n' });
+  assert.strictEqual((await run())[0].totalFiles, 1);
+  assert.strictEqual(ws.project.files.get('rtl/top.vhd'), sf);
+  assert.match(ws.project.files.get('rtl/core.vhd').text, /-- x/);
+});

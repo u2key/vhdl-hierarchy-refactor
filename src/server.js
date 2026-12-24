@@ -219,6 +219,12 @@ function makeServer(spaces, allow = []) {
       const key = `${req.method} ${url.pathname}`;
       const id = (new RegExp(`(?:^|;\\s*)${COOKIE}=([0-9a-f]{32})(?:;|$)`).exec(req.headers.cookie || '') || [])[1];
       if (key === 'GET /api/events') return events(req, res, spaces.get(id), waiting);
+      if (key === 'GET /api/parse') { // progress as one JSON object per line
+        const ws = spaces.get(id);
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+        if (ws) await ws.parse(p => res.write(JSON.stringify(p) + '\n'));
+        return res.end();
+      }
       if (api[key] || downloads[key] || key === 'POST /api/clear') {
         const body = req.method === 'POST' ? await readBody(req) : null;
         if (key === 'POST /api/clear') { spaces.remove(id); return send(res, 200, { ok: true }); }
@@ -241,6 +247,7 @@ function makeServer(spaces, allow = []) {
       res.writeHead(200, { 'Content-Type': MIME[path.extname(abs)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
       fs.createReadStream(abs).pipe(res);
     } catch (e) {
+      if (res.headersSent) return res.destroy();
       send(res, Number.isInteger(e.code) ? e.code : 500, { error: e.message });
     }
   });

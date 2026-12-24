@@ -72,11 +72,62 @@ async function api(method, url, body) {
 async function busy(message, fn) {
   S.busy++;
   $('#busy-text').textContent = message;
+  if (S.busy === 1) hideBar();
   const timer = setTimeout(() => { $('#busy').hidden = false; }, 150);
   try { return await fn(); } catch (e) { status(e.message, 'error'); } finally {
     clearTimeout(timer);
     if (!--S.busy) { $('#busy').hidden = true; sync(); }
   }
+}
+
+function hideBar() {
+  $('#busy-bar').hidden = $('#busy-detail').hidden = true;
+  $('#busy-percent').textContent = '';
+}
+
+/** Progress in the "working" message: ratio 0..1. */
+function progress(message, ratio, detail) {
+  const pc = Math.round(Math.min(1, ratio) * 100);
+  $('#busy-text').textContent = message;
+  $('#busy-bar').hidden = $('#busy-detail').hidden = false;
+  $('#busy-bar').setAttribute('aria-valuenow', pc);
+  $('#busy-bar').firstElementChild.style.width = `${pc}%`;
+  $('#busy-percent').textContent = `${pc}%`;
+  $('#busy-detail').textContent = detail;
+}
+
+/** Have the server parse new files, following its progress; the bar runs from `from` to 100 %. */
+async function parseFiles(from = 0) {
+  let res;
+  try { res = await fetch('api/parse'); } catch { throw new Error('サーバに接続できません'); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    const lines = (buf + value).split('\n');
+    buf = lines.pop();
+    const p = lines.length && JSON.parse(lines[lines.length - 1]);
+    if (p && (p.totalFiles > 1 || from)) progress('VHDL を解析しています…', from + (1 - from) * (p.total ? p.done / p.total : 1), `${p.files} / ${p.totalFiles} ファイル`);
+  }
+}
+
+/** POST /api/upload with progress of the transfer (fetch does not report it). */
+function sendUpload(body, onProgress) {
+  return new Promise((ok, ng) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', 'api/upload');
+    x.setRequestHeader('Content-Type', 'application/json');
+    x.upload.onprogress = ev => { if (ev.lengthComputable) onProgress(ev.loaded, ev.total); };
+    x.onerror = () => ng(new Error('サーバに接続できません'));
+    x.onload = () => {
+      let data;
+      try { data = JSON.parse(x.responseText); } catch { data = { error: x.statusText }; }
+      if (x.status === 200) ok(data); else ng(new Error(data.error || x.statusText));
+    };
+    x.send(JSON.stringify(body));
+  });
 }
 
 // ---------------------------------------------------------------- automatic update
@@ -126,7 +177,8 @@ const idOf = p => p.join('/');
 const isPrefix = (a, b) => a.length <= b.length && a.every((x, i) => x.toLowerCase() === b[i].toLowerCase());
 
 // ---------------------------------------------------------------- project / tree
-async function loadProject(keepSelection = true) {
+async function loadProject(keepSelection = true, parseFrom = 0) {
+  await parseFiles(parseFrom);
   const p = await api('GET', '/api/project');
   S.project = p;
   S.nodes.clear();
@@ -617,16 +669,22 @@ async function upload(items) {
   items = items.filter(i => UPLOADABLE.test(i.rel));
   if (!items.length) { status('VHDL ファイル（.vhd / .vhdl）が見つかりません', 'error'); return; }
   if (items.reduce((a, i) => a + i.file.size, 0) > MAX_UPLOAD) { status('合計サイズが大きすぎます（64 MB まで）', 'error'); return; }
-  await busy('アップロードして解析しています…', async () => {
+  await busy('ファイルを読み込んでいます…', async () => {
+    // share of the bar: reading 10 %, sending 20 %, parsing 70 %
+    const mb = n => (n / 1048576).toFixed(1);
     const files = [];
-    for (const i of items) files.push({ rel: i.rel, b64: await toBase64(i.file) });
-    let r = await api('POST', '/api/upload', { files });
+    for (const i of items) {
+      files.push({ rel: i.rel, b64: await toBase64(i.file) });
+      progress('ファイルを読み込んでいます…', 0.1 * files.length / items.length, `${files.length} / ${items.length} ファイル`);
+    }
+    const sending = (n, total) => progress('アップロードしています…', 0.1 + 0.2 * n / total, `${mb(n)} / ${mb(total)} MB`);
+    let r = await sendUpload({ files }, sending);
     if (r.needConfirm) {
       if (!confirm(`次のファイルはこのツールで変更済みです。アップロードしたもので上書きしますか？\n\n${r.needConfirm.join('\n')}`)) { status('アップロードを中止しました'); return; }
-      r = await api('POST', '/api/upload', { files, overwrite: true });
+      r = await sendUpload({ files, overwrite: true }, sending);
     }
     cancelMove();
-    await loadProject();
+    await loadProject(true, 0.3);
     const nErr = S.project.files.filter(f => f.error).length;
     status(`${r.count} ファイルをアップロードしました${r.replaced ? `（${r.replaced} 件を上書き）` : ''}${nErr ? `・解析エラー ${nErr} 件` : ''}`, nErr ? 'error' : 'ok');
   });

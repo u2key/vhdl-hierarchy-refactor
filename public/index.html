@@ -113,7 +113,11 @@
 </main>
 <input type="file" id="pick-files" multiple hidden>
 <input type="file" id="pick-folder" webkitdirectory hidden>
-<div id="busy" hidden><div><span class="spinner"></span><span id="busy-text"></span></div></div>
+<div id="busy" hidden><div class="busy-box">
+  <div class="busy-line"><span class="spinner"></span><span id="busy-text"></span><span id="busy-percent"></span></div>
+  <div id="busy-bar" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><div></div></div>
+  <div id="busy-detail" hidden></div>
+</div></div>
 <div id="drop-screen" hidden><div>ドロップしてアップロード</div></div>
 <script src="app.js"></script>
 </body>

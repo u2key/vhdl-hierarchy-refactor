@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const Diff = require('diff');
 const { unzipSync, zipSync } = require('fflate');
-const { Project, VHDL_EXT } = require('./project');
+const { Project, SourceFile, VHDL_EXT } = require('./project');
 const { decode, encode, rawText, canEncode } = require('./textcodec');
 
 const MAX_BYTES = 64 * 1024 * 1024;
@@ -28,6 +28,7 @@ class Workspace {
     this.file = file;
     this.files = new Map(Object.entries(data.files || {})); // rel -> {orig, text, enc, bom, crlf}
     this.undo = data.undo || [];                            // [{label, files: {rel: record | null}}]
+    this.parsed = new Map();                                // rel -> SourceFile, reused while the text is the same
     this.listeners = new Set();                             // called with the new revision after every change
     this.rev = crypto.randomBytes(6).toString('hex');
   }
@@ -44,10 +45,35 @@ class Workspace {
   get project() {
     if (!this._project || this._stale) {
       const rels = [...this.files.keys()].sort((a, b) => a.localeCompare(b));
-      this._project = Project.fromTexts('/', Object.fromEntries(rels.map(r => [r, this.files.get(r).text])), this._project);
+      this._project = Project.fromTexts('/', Object.fromEntries(rels.map(r => [r, this.files.get(r).text])), { files: this.parsed });
+      this.parsed = new Map(this._project.files);
       this._stale = false;
     }
     return this._project;
+  }
+
+  /**
+   * Parse what is not parsed yet, file by file, giving other requests a turn now and then.
+   * progress({done, total, files, totalFiles}) counts characters and files.
+   */
+  async parse(progress) {
+    const todo = [...this.files].filter(([rel, r]) => (this.parsed.get(rel) || {}).text !== r.text);
+    const total = todo.reduce((a, [, r]) => a + r.text.length, 0);
+    let done = 0, files = 0, last = Date.now();
+    const report = () => progress({ done, total, files, totalFiles: todo.length });
+    report();
+    for (const [rel, { text }] of todo) {
+      // another request may have parsed, replaced or removed it meanwhile
+      const now = this.files.get(rel);
+      if (now && now.text === text && (this.parsed.get(rel) || {}).text !== text) this.parsed.set(rel, new SourceFile(rel, text));
+      done += text.length;
+      files++;
+      if (Date.now() - last > 40 || files === todo.length) {
+        report();
+        await new Promise(r => setImmediate(r));
+        last = Date.now();
+      }
+    }
   }
 
   /** Replace records ({rel: record | null}) as one undoable change. */

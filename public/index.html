@@ -14,6 +14,7 @@
     <button data-pick="files">ファイルを追加</button>
     <button data-pick="folder">フォルダを追加</button>
     <button id="undo" disabled>元に戻す</button>
+    <button id="clear" class="danger" disabled title="アップロードしたファイルと変更履歴をサーバから消去">作業内容を消去</button>
   </div>
   <div id="spinner" class="spinner" hidden></div>
   <div id="status" role="status"></div>
@@ -46,7 +47,7 @@
           <button class="primary" data-pick="files">ファイルを選択</button>
           <button data-pick="folder">フォルダを選択</button>
         </div>
-        <p class="hint">編集はサーバ上のコピーに対して行い、結果はダウンロードします。手元のファイルは変わりません。</p>
+        <p class="hint">編集はサーバ上のコピーに対して行い、結果はダウンロードします。手元のファイルは変わりません。<br>サーバ上の作業内容は「作業内容を消去」でいつでも消せます。1 週間アクセスがなければ自動で消去します。</p>
       </div>
       <div id="move-empty" class="empty" hidden>
         <p>階層ツリーのインスタンスをドラッグして、移動先のモジュールにドロップしてください。</p>
@@ -105,7 +106,6 @@
         <a class="btn primary" data-need="changed" href="download/changed.zip">変更分を ZIP でダウンロード</a>
         <a class="btn" data-need="changed" href="download/changes.patch">patch をダウンロード</a>
         <a class="btn" data-need="any" href="download/all.zip">すべてを ZIP でダウンロード</a>
-        <button id="clear" class="danger">すべて消去</button>
       </div>
       <div id="files"></div>
     </div>

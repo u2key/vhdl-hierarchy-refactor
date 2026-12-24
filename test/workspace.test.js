@@ -131,3 +131,30 @@ test('parsing reports its progress and skips files that are already parsed', asy
   assert.strictEqual(ws.project.files.get('rtl/top.vhd'), sf);
   assert.match(ws.project.files.get('rtl/core.vhd').text, /-- x/);
 });
+
+test('workspaces expire one week after the last access, not the last change', () => {
+  const DAY = 24 * 3600 * 1000, now = Date.now();
+  const dir = tmp();
+  const make = days => {
+    const { id, ws } = new Workspaces(dir).create();
+    ws.upload(demo);
+    fs.utimesSync(path.join(dir, `${id}.json`), (now - days * DAY) / 1000, (now - days * DAY) / 1000);
+    return id;
+  };
+  const old = make(7.1), recent = make(6.9);
+  // expiry also runs at startup
+  const spaces = new Workspaces(dir);
+  assert.strictEqual(spaces.get(old), null);
+  assert.ok(spaces.get(recent)); // this access restarts the week
+  spaces.expire(now + 6.9 * DAY);
+  assert.ok(fs.existsSync(path.join(dir, `${recent}.json`)));
+  // a page that is still open keeps its workspace
+  const page = () => {};
+  spaces.get(recent).listeners.add(page);
+  spaces.expire(now + 8 * DAY);
+  assert.ok(fs.existsSync(path.join(dir, `${recent}.json`)));
+  spaces.get(recent).listeners.delete(page);
+  spaces.expire(now + 16 * DAY);
+  assert.deepStrictEqual(fs.readdirSync(dir), []);
+  assert.strictEqual(spaces.get(recent), null);
+});

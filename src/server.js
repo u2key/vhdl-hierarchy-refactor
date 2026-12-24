@@ -269,7 +269,7 @@ if (require.main === module) {
     console.warn('警告: 誰でもアップロードできる状態で公開しています。--allow で接続元を制限できます');
   }
   const spaces = new Workspaces(o.data);
-  setInterval(() => spaces.expire(), 24 * 3600 * 1000).unref();
+  setInterval(() => spaces.expire(), 3600 * 1000).unref();
   makeServer(spaces, o.allow).listen(o.port, o.host, () => {
     console.log(`vhdl-hierarchy-refactor: http://${o.host === '0.0.0.0' ? 'localhost' : o.host}:${o.port}/`);
   });

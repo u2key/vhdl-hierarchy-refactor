@@ -11,7 +11,8 @@ const { decode, encode, rawText, canEncode } = require('./textcodec');
 
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_UNDO = 50;
-const EXPIRE_MS = 14 * 24 * 3600 * 1000;
+const EXPIRE_MS = 7 * 24 * 3600 * 1000; // since the last access
+const TOUCH_MS = 10 * 60 * 1000;         // how precisely the last access is recorded
 const ID = /^[0-9a-f]{32}$/;
 const fail = (message, code = 400) => Object.assign(new Error(message), { code });
 
@@ -185,6 +186,7 @@ class Workspaces {
     this.expire();
   }
   path(id) { return path.join(this.dir, `${id}.json`); }
+  /** The workspace of a request; the modification time of its file records the last access. */
   get(id) {
     if (!ID.test(id || '')) return null;
     if (!this.open.has(id)) {
@@ -192,7 +194,13 @@ class Workspaces {
       try { data = JSON.parse(fs.readFileSync(this.path(id), 'utf8')); } catch { return null; }
       this.open.set(id, new Workspace(this.path(id), data));
     }
+    this.touch(id);
     return this.open.get(id);
+  }
+  touch(id, now = Date.now()) {
+    const ws = this.open.get(id);
+    if (now - (ws.accessed || 0) < TOUCH_MS) return;
+    try { fs.utimesSync(this.path(id), now / 1000, now / 1000); ws.accessed = now; } catch { /* not saved yet */ }
   }
   create() {
     const id = crypto.randomBytes(16).toString('hex');
@@ -206,12 +214,17 @@ class Workspaces {
     this.open.delete(id);
     if (ws) for (const f of ws.listeners) f('');
     fs.rmSync(this.path(id), { force: true });
+    fs.rmSync(`${this.path(id)}.tmp`, { force: true });
   }
-  /** Delete workspaces that have not been changed for two weeks. */
+  /** Delete workspaces that have not been accessed for a week; an open page counts as access. */
   expire(now = Date.now()) {
+    for (const [id, ws] of this.open) if (ws.listeners.size) this.touch(id, now);
     for (const f of fs.readdirSync(this.dir)) {
-      const id = f.replace(/\.json$/, '');
-      if (ID.test(id) && now - fs.statSync(this.path(id)).mtimeMs > EXPIRE_MS) this.remove(id);
+      const id = f.replace(/\.json(\.tmp)?$/, '');
+      if (!ID.test(id)) continue;
+      const st = fs.statSync(path.join(this.dir, f), { throwIfNoEntry: false });
+      if (!st || now - st.mtimeMs <= EXPIRE_MS) continue;
+      if (f.endsWith('.tmp')) fs.rmSync(path.join(this.dir, f), { force: true }); else this.remove(id);
     }
   }
 }

@@ -616,7 +616,7 @@ function renderFiles() {
   $('#changed-count').textContent = nChanged;
   $('#changed-count').title = `アップロード時から変更されたファイル ${nChanged} 件`;
   for (const a of document.querySelectorAll('.files-bar [data-need]')) a.classList.toggle('disabled', !(a.dataset.need === 'changed' ? nChanged : files.length));
-  $('#clear').disabled = !files.length;
+  $('#clear').disabled = !S.project.rev; // the history may remain even without files
   $('#files').replaceChildren(!files.length ? h('div', { class: 'empty' }, 'まだファイルがありません') : h('table', { class: 'files' },
     h('tr', {}, ['ファイル', '状態', '行数', '文字コード / 改行', ''].map(t => h('th', {}, t))),
     files.map(f => h('tr', {},
@@ -712,14 +712,14 @@ document.addEventListener('drop', async ev => {
 });
 
 $('#clear').addEventListener('click', async () => {
-  if (!confirm('アップロードしたファイルと変更履歴をサーバからすべて消去します。元に戻せません。よろしいですか？')) return;
+  if (!confirm('アップロードしたファイルと変更履歴をサーバからすべて消去します。元に戻せません。\n必要な結果は先に「ファイル」タブからダウンロードしてください。\n\n消去しますか？')) return;
   await busy('消去しています…', async () => {
     await api('POST', '/api/clear', {});
     S.file = null; $('#source').value = ''; updateGutter(); updateFileState();
     cancelMove();
     await loadProject(false);
     switchTab('move');
-    status('消去しました', 'ok');
+    status('作業内容を消去しました', 'ok');
   });
 });
 
